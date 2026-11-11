@@ -1,0 +1,104 @@
+// "Create repository here" dialog (src/features/git_init.rs, action git.init).
+// Rust validates and sets `error` / `can-create` on every change.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpCheckBox, OpTextField, DialogScope } from "fileop_parts.slint";
+
+export component GitInitDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <string> dir;
+    in-out property <string> branch;
+    in-out property <bool> bare: false;
+    in-out property <bool> initial-commit: false;
+    in-out property <bool> gitignore: false;
+    in-out property <bool> readme: false;
+    in property <string> error;
+    in property <bool> can-create: true;
+    callback changed();
+    callback create();
+    callback cancel();
+
+    title: "Create repository";
+    preferred-width: 520px;
+    min-width: 400px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        init => { dir-input.focus-input(); }
+        cancel => { root.cancel(); }
+        confirm => { root.create(); }
+        confirm-enabled: root.can-create;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            Text {
+                text: "Directory";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+            }
+            dir-input := OpTextField {
+                text <=> root.dir;
+                edited(t) => { root.changed(); }
+                accepted(t) => { if root.can-create { root.create(); } }
+            }
+            Text {
+                text: "Initial branch name";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+            }
+            OpTextField {
+                text <=> root.branch;
+                placeholder-text: "main";
+                edited(t) => { root.changed(); }
+                accepted(t) => { if root.can-create { root.create(); } }
+            }
+            OpCheckBox {
+                text: "Bare repository (no working tree)";
+                checked <=> root.bare;
+                toggled => { root.changed(); }
+            }
+            OpCheckBox {
+                text: "Create an initial commit";
+                enabled: !root.bare;
+                checked <=> root.initial-commit;
+                toggled => { root.changed(); }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                padding-left: 24px;
+                OpCheckBox {
+                    text: "Add .gitignore";
+                    enabled: !root.bare;
+                    checked <=> root.gitignore;
+                    toggled => { root.changed(); }
+                }
+                OpCheckBox {
+                    text: "Add README.md";
+                    enabled: !root.bare;
+                    checked <=> root.readme;
+                    toggled => { root.changed(); }
+                }
+            }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                OpButton {
+                    text: "Create";
+                    primary: true;
+                    enabled: root.can-create;
+                    clicked => { root.create(); }
+                }
+            }
+        }
+    }
+}

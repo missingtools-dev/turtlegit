@@ -1,0 +1,167 @@
+// "Git Clone" dialog (src/features/git_clone.rs, action git.clone).
+// Rust derives `name` from the URL, validates and sets `error` / `target-text` / `can-clone`.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpCheckBox, OpTextField, DialogScope } from "fileop_parts.slint";
+
+component Label inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-size-small;
+}
+
+export component GitCloneDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <string> url;
+    in-out property <string> parent-dir;
+    in-out property <string> name;
+    in-out property <string> branch;
+    in-out property <string> depth;
+    in-out property <string> remote: "origin";
+    in-out property <bool> recurse: false;
+    in-out property <bool> bare: false;
+    in-out property <bool> no-checkout: false;
+    in-out property <bool> open-after: true;
+    in property <string> error;
+    in property <string> target-text;
+    in property <bool> can-clone: false;
+    /// Clipboard content, filled by `probe-clipboard()`.
+    out property <string> clip-text: clip.text;
+    callback url-edited();
+    callback name-edited();
+    callback changed();
+    callback clone();
+    callback cancel();
+
+    /// Paste the clipboard into a hidden input; Rust then reads `clip-text`.
+    public function probe-clipboard() {
+        clip.text = "";
+        clip.paste();
+    }
+    clip := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        enabled: false;
+    }
+
+    title: "Git Clone";
+    preferred-width: 560px;
+    min-width: 440px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        init => { url-input.focus-input(); }
+        cancel => { root.cancel(); }
+        confirm => { root.clone(); }
+        confirm-enabled: root.can-clone;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+
+            Label { text: "Repository URL"; }
+            url-input := OpTextField {
+                text <=> root.url;
+                placeholder-text: "https://host/user/repo.git  or  git@host:user/repo.git";
+                edited(t) => { root.url-edited(); }
+                accepted(t) => { if root.can-clone { root.clone(); } }
+            }
+            Label { text: "Destination directory"; }
+            OpTextField {
+                text <=> root.parent-dir;
+                edited(t) => { root.changed(); }
+                accepted(t) => { if root.can-clone { root.clone(); } }
+            }
+            Label { text: "Folder name"; }
+            OpTextField {
+                text <=> root.name;
+                edited(t) => { root.name-edited(); }
+                accepted(t) => { if root.can-clone { root.clone(); } }
+            }
+            Text {
+                text: root.target-text == "" ? " " : "Will create: " + root.target-text;
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 2;
+                    Label { text: "Branch (optional)"; }
+                    OpTextField {
+                        text <=> root.branch;
+                        placeholder-text: "default branch";
+                        edited(t) => { root.changed(); }
+                        accepted(t) => { if root.can-clone { root.clone(); } }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Label { text: "Depth (optional)"; }
+                    OpTextField {
+                        text <=> root.depth;
+                        placeholder-text: "full history";
+                        input-type: InputType.number;
+                        edited(t) => { root.changed(); }
+                        accepted(t) => { if root.can-clone { root.clone(); } }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Label { text: "Remote name"; }
+                    OpTextField {
+                        text <=> root.remote;
+                        placeholder-text: "origin";
+                        edited(t) => { root.changed(); }
+                        accepted(t) => { if root.can-clone { root.clone(); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                OpCheckBox {
+                    text: "Recurse submodules";
+                    checked <=> root.recurse;
+                }
+                OpCheckBox {
+                    text: "Bare";
+                    checked <=> root.bare;
+                    toggled => { root.changed(); }
+                }
+                OpCheckBox {
+                    text: "No checkout";
+                    enabled: !root.bare;
+                    checked <=> root.no-checkout;
+                }
+            }
+            OpCheckBox {
+                text: "Open the new repository in this pane when done";
+                checked <=> root.open-after;
+            }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                OpButton {
+                    text: "Clone";
+                    primary: true;
+                    enabled: root.can-clone;
+                    clicked => { root.clone(); }
+                }
+            }
+        }
+    }
+}

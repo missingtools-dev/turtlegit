@@ -1,0 +1,152 @@
+// ConfirmOverlay: in-window confirmation card shared by the commit and revert dialogs.
+// Place it last inside the Window (so it covers everything) behind an `if`:
+//   if root.confirm-visible: ConfirmOverlay {
+//       title: root.confirm-title; text: root.confirm-text; ok-label: "Discard";
+//       require-text: "RESET";      // optional: OK stays disabled until this is typed
+//       accepted => { root.confirm-accepted(); }  cancelled => { root.confirm-cancelled(); }
+//   }
+// Properties: title, text, ok-label, require-text (empty = no typing needed), danger,
+// ok-primary (the OK button is the primary one; default: Cancel is, as the safe choice),
+// option-label (non-empty: a checkbox below the text) / option-checked (in-out; Space toggles).
+// Callbacks: accepted(), cancelled(). Escape cancels, Enter accepts (when enabled); Tab cycles
+// through the controls of the card only (checkbox, text field, Cancel, OK; OK is drawn right).
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpCheckBox } from "fileop_parts.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+
+export component ConfirmOverlay inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> ok-label: "OK";
+    in property <string> require-text;
+    in property <bool> danger: true;
+    in property <bool> ok-primary: false;
+    in property <string> option-label;
+    in-out property <bool> option-checked: false;
+    callback accepted();
+    callback cancelled();
+
+    in-out property <string> typed-text;
+    property <bool> ok-enabled: root.require-text == "" || root.typed-text.to-lowercase() == root.require-text.to-lowercase();
+
+    background: Theme.scrim;
+    // swallow every click so nothing below reacts
+    TouchArea { }
+    property <bool> has-option: root.option-label != "";
+    property <bool> needs-text: root.require-text != "";
+    // Tab / Shift+Tab stay inside the card: wrap from the last control to the first and back
+    // (the window's own traversal would leave for the controls behind the overlay).
+    function first-stop() {
+        if root.has-option { opt.focus-box(); }
+        else if root.needs-text { typed.focus(); }
+        else { ok-btn.focus-button(); }
+    }
+    // First control in Tab order (the buttons are drawn Cancel, OK; OK is the last stop).
+    function first-control() {
+        if root.has-option { opt.focus-box(); }
+        else if root.needs-text { typed.focus(); }
+        else { cancel-btn.focus-button(); }
+    }
+    function last-control() {
+        if root.ok-enabled { ok-btn.focus-button(); } else { cancel-btn.focus-button(); }
+    }
+    fs := FocusScope {
+        focus-on-tab-navigation: false;
+        init => { root.first-stop(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancelled(); return accept; }
+            if e.text == Key.Tab && !e.modifiers.shift
+                && (ok-btn.has-focus || (cancel-btn.has-focus && !root.ok-enabled)) {
+                root.first-control();
+                return accept;
+            }
+            if (e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift))
+                && ((root.has-option && opt.has-focus)
+                    || (!root.has-option && root.needs-text && typed.has-focus)
+                    || (!root.has-option && !root.needs-text && cancel-btn.has-focus)) {
+                root.last-control();
+                return accept;
+            }
+            if e.text == Key.Return && root.ok-enabled { root.accepted(); return accept; }
+            return reject;
+        }
+        card := Rectangle {
+            width: min(parent.width - 40px, 480px);
+            height: lay.preferred-height + 32px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-width: 2px;
+            border-color: root.danger ? GitTheme.failure : Theme.accent;
+            border-radius: 6px;
+            lay := VerticalLayout {
+                padding: 16px;
+                spacing: 0px;
+                Text {
+                    text: root.title;
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: root.danger ? GitTheme.failure : Theme.text;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 10px; }
+                Text {
+                    text: root.text;
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                // The optional controls are always instantiated (so the Tab handling can address
+                // them) but collapsed and disabled when not used.
+                Rectangle { height: root.has-option ? 10px : 0px; }
+                Rectangle {
+                    height: root.has-option ? 22px : 0px;
+                    clip: true;
+                    opt := OpCheckBox {
+                        y: 0px;
+                        width: parent.width;
+                        text: root.option-label;
+                        checked <=> root.option-checked;
+                        enabled: root.has-option;
+                    }
+                }
+                Rectangle { height: root.needs-text ? 10px : 0px; }
+                Rectangle {
+                    height: root.needs-text ? 56px : 0px;
+                    clip: true;
+                    Text {
+                        y: 0px;
+                        text: "Type " + root.require-text + " to confirm:";
+                        font-size: Theme.font-size;
+                        color: Theme.text-muted;
+                    }
+                    typed := LineEdit {
+                        y: 24px;
+                        width: parent.width;
+                        height: 32px;
+                        enabled: root.needs-text;
+                        edited(t) => { root.typed-text = t; }
+                        accepted => { if root.ok-enabled { root.accepted(); } }
+                    }
+                }
+                Rectangle { height: 10px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    cancel-btn := OpButton {
+                        text: "Cancel";
+                        primary: !root.ok-primary;
+                        clicked => { root.cancelled(); }
+                    }
+                    ok-btn := OpButton {
+                        text: root.ok-label;
+                        enabled: root.ok-enabled;
+                        primary: root.ok-primary;
+                        clicked => { root.accepted(); }
+                    }
+                }
+            }
+        }
+    }
+}

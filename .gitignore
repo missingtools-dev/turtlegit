@@ -1,0 +1,8 @@
+target/
+.cargo-home/
+.cache/
+.local/
+.config/
+dist/
+.gitconfig
+.bash_history

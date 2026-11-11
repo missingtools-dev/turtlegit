@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Component id: reverse-DNS from the GitHub project (io.github.<owner>.<name>, hyphens in the
+     owner replaced by underscores). -->
+<component type="desktop-application">
+  <id>io.github.missingtools_dev.TurtleGit</id>
+  <name>TurtleGIT</name>
+  <summary>Dual-pane file manager with TortoiseGit-style git tools</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>TurtleGIT is a Total Commander style dual-pane file manager for Linux with
+    git status overlays and a context menu of the most common git commands, modelled
+    on TortoiseGit.</p>
+    <ul>
+      <li>Two panes with keyboard-driven file operations</li>
+      <li>Git status shown directly on files and folders</li>
+      <li>Git actions available from the context menu</li>
+    </ul>
+  </description>
+  <url type="homepage">https://github.com/missingtools-dev/turtlegit</url>
+  <url type="bugtracker">https://github.com/missingtools-dev/turtlegit/issues</url>
+  <url type="vcs-browser">https://github.com/missingtools-dev/turtlegit</url>
+  <launchable type="desktop-id">turtlegit.desktop</launchable>
+  <provides><binary>turtlegit</binary></provides>
+  <content_rating type="oars-1.1"/>
+  <categories><category>System</category><category>FileManager</category></categories>
+  <releases>
+    <release version="1.0.0" date="2026-11-07"/>
+  </releases>
+</component>

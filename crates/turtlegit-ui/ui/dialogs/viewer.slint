@@ -1,0 +1,434 @@
+// F3 viewer window. All data comes from Rust (features/viewer.rs): `rows` is a
+// lazy model showing only the visible window of the file, scrolling is done by the
+// host (`top`), so a 1 GB file costs the same as a small one.
+import { Theme } from "../widgets/theme.slint";
+
+export struct ViewerRow {
+    num: string,
+    text: string,
+    /// The row is the current find match.
+    hit: bool,
+    /// Selected columns of the shown text (`sel-start == -1`: none).
+    sel-start: int,
+    sel-end: int,
+}
+
+export component ViewerWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> file-title;
+    in property <[ViewerRow]> rows;
+    in property <bool> hex-mode;
+    in property <bool> show-numbers: true;
+    in property <bool> indexing;
+    in property <string> position;
+    in property <string> message;
+    in property <float> thumb-pos;
+    in property <float> thumb-ratio: 1;
+    in property <bool> wrap;
+    in property <int> gutter-chars;
+    in property <float> hthumb-pos;
+    in property <float> hthumb-ratio: 1;
+    in-out property <int> bar-mode; // 0 none, 1 find, 2 go to
+    // monospace cell width, measured from the real font
+    property <length> char-w: max(1px, probe.preferred-width / 10);
+    property <length> gutter-w: (root.show-numbers || root.hex-mode) ? root.gutter-chars * root.char-w + 12px : 0px;
+    property <length> text-x: Theme.pad + root.gutter-w;
+    property <int> cols: Math.max(1, Math.floor((view.width - root.text-x) / root.char-w));
+    property <bool> show-hbar: root.hthumb-ratio < 1;
+    changed cols => { root.viewport-cols(root.cols); }
+    in property <string> bar-label;
+
+    callback viewport-rows(int);
+    callback viewport-cols(int);
+    callback hscroll-by(int);
+    callback hwheel(float);
+    callback hseek(float);
+    callback toggle-wrap();
+    callback sel-press(int, int, bool);
+    callback sel-drag(int, int);
+    callback select-all();
+    callback copy-selection();
+    callback scroll-by(int);
+    callback wheel(float);
+    callback page(bool);
+    callback home();
+    callback end();
+    callback seek(float);
+    callback toggle-hex();
+    callback toggle-numbers();
+    callback find-submit(string);
+    callback goto-submit(string);
+    callback find-step(bool);
+    callback f3(bool);
+    callback request-bar(int);
+    callback dismiss();
+    /// A background job (indexing, search) posted a result; the host reads it.
+    callback poll();
+
+    public function open-bar(mode: int, initial: string) {
+        root.bar-mode = mode;
+        bar-input.text = initial;
+        bar-input.focus();
+        bar-input.select-all();
+    }
+    /// Rust hands the selection over; copied through a hidden TextInput (no direct clipboard API).
+    public function copy-to-clipboard(text: string) {
+        clipper.text = text;
+        clipper.select-all();
+        clipper.copy();
+    }
+    public function close-bar() {
+        root.bar-mode = 0;
+        keys.focus();
+    }
+
+    // invisible sample used to measure one monospace cell
+    probe := Text {
+        text: "MMMMMMMMMM";
+        font-family: Theme.mono-font;
+        font-size: Theme.font-size;
+        visible: false;
+        x: -1000px;
+    }
+
+    clipper := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        enabled: false;
+    }
+
+    title: "View: " + root.file-title;
+    preferred-width: 900px;
+    preferred-height: 620px;
+    min-width: 360px;
+    min-height: 200px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape || e.text == "q") {
+                root.dismiss();
+            } else if (e.text == Key.F3) {
+                root.f3(e.modifiers.shift);
+            } else if (e.text == Key.UpArrow) {
+                root.scroll-by(-1);
+            } else if (e.text == Key.DownArrow) {
+                root.scroll-by(1);
+            } else if (e.text == Key.PageUp) {
+                root.page(false);
+            } else if (e.text == Key.PageDown || e.text == " ") {
+                root.page(true);
+            } else if (e.text == Key.Home) {
+                root.home();
+            } else if (e.text == Key.End) {
+                root.end();
+            } else if (e.text == Key.LeftArrow) {
+                root.hscroll-by(e.modifiers.shift ? -20 : -4);
+            } else if (e.text == Key.RightArrow) {
+                root.hscroll-by(e.modifiers.shift ? 20 : 4);
+            } else if (e.modifiers.control && e.text == "c") {
+                root.copy-selection();
+            } else if (e.modifiers.control && e.text == "a") {
+                root.select-all();
+            } else if (e.text == "w") {
+                root.toggle-wrap();
+            } else if (e.modifiers.control && e.text == "f") {
+                root.request-bar(1);
+            } else if (e.modifiers.control && e.text == "g") {
+                root.request-bar(2);
+            } else if (e.text == "h" || e.text == Key.Tab) {
+                root.toggle-hex();
+            } else if (e.text == "l") {
+                root.toggle-numbers();
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+
+        VerticalLayout {
+            padding: 0;
+            spacing: 0;
+
+            // header
+            Rectangle {
+                height: Theme.header-height;
+                background: Theme.header-bg;
+                HorizontalLayout {
+                    padding-left: Theme.pad;
+                    padding-right: Theme.pad;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    spacing: 12px;
+                    Text {
+                        text: root.file-title;
+                        color: Theme.text;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 74px;
+                        border-radius: Theme.radius;
+                        border-width: 1px;
+                        border-color: root.wrap ? Theme.accent : Theme.border;
+                        background: root.wrap ? Theme.accent : (wrap-touch.has-hover ? Theme.surface-alt : Theme.surface);
+                        Text {
+                            text: root.wrap ? "Wrap: on" : "Wrap: off";
+                            font-size: Theme.font-size-small;
+                            color: root.wrap ? Theme.on-accent : Theme.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        wrap-touch := TouchArea {
+                            clicked => { root.toggle-wrap(); keys.focus(); }
+                        }
+                    }
+                    Text {
+                        text: root.hex-mode ? "HEX" : "TEXT";
+                        color: Theme.accent;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // content
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface;
+                border-color: Theme.border;
+                border-width: 1px;
+
+                VerticalLayout {
+                  padding: 1px;
+                  spacing: 0;
+                  HorizontalLayout {
+                    spacing: 0;
+                    vertical-stretch: 1;
+                    view := Rectangle {
+                        clip: true;
+                        horizontal-stretch: 1;
+                        // Long lines must never widen the view and push the scrollbar
+                        // out of the window.
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        min-height: 0px;
+                        preferred-height: 0px;
+                        init => {
+                            root.viewport-rows(Math.max(1, Math.floor(self.height / Theme.row-height)));
+                            root.viewport-cols(root.cols);
+                        }
+                        changed height => {
+                            root.viewport-rows(Math.max(1, Math.floor(self.height / Theme.row-height)));
+                        }
+                        VerticalLayout {
+                            width: parent.width;
+                            alignment: start;
+                            for row in root.rows: Rectangle {
+                                height: Theme.row-height;
+                                background: row.hit ? Theme.cursor-bg : transparent;
+                                if row.sel-start >= 0: Rectangle {
+                                    x: root.text-x + row.sel-start * root.char-w;
+                                    width: (row.sel-end - row.sel-start) * root.char-w;
+                                    background: Theme.text-select-bg;
+                                }
+                                if root.show-numbers || root.hex-mode: Text {
+                                    x: Theme.pad;
+                                    width: root.gutter-chars * root.char-w;
+                                    text: row.num;
+                                    font-family: Theme.mono-font;
+                                    font-size: Theme.font-size;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    wrap: no-wrap;
+                                }
+                                Text {
+                                    x: root.text-x;
+                                    width: parent.width - root.text-x;
+                                    text: row.text;
+                                    font-family: Theme.mono-font;
+                                    font-size: Theme.font-size;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    wrap: no-wrap;
+                                    overflow: clip;
+                                }
+                            }
+                        }
+                        if root.indexing: Text {
+                            text: "Indexing lines…";
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.text;
+                            scroll-event(e) => {
+                                if (e.delta-x != 0) {
+                                    root.hwheel(e.delta-x / 1px);
+                                } else if (e.modifiers.shift) {
+                                    root.hwheel(e.delta-y / 1px);
+                                } else {
+                                    root.wheel(e.delta-y / 1px);
+                                }
+                                accept
+                            }
+                            pointer-event(e) => {
+                                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                    keys.focus();
+                                    root.sel-press(Math.floor(self.mouse-y / Theme.row-height), Math.round((self.mouse-x - root.text-x) / root.char-w), e.modifiers.shift);
+                                }
+                            }
+                            moved => {
+                                if (self.pressed) {
+                                    root.sel-drag(Math.floor(self.mouse-y / Theme.row-height), Math.round((self.mouse-x - root.text-x) / root.char-w));
+                                }
+                            }
+                        }
+                    }
+
+                    // scrollbar
+                    track := Rectangle {
+                        width: 14px;
+                        background: Theme.header-bg;
+                        border-color: Theme.border;
+                        border-width: 1px;
+                        thumb := Rectangle {
+                            property <length> min-h: 24px;
+                            height: Math.max(min-h, track.height * root.thumb-ratio);
+                            y: (track.height - self.height) * root.thumb-pos;
+                            x: 2px;
+                            width: parent.width - 4px;
+                            border-radius: 4px;
+                            background: bar-touch.pressed ? Theme.accent : Theme.scrollbar-thumb;
+                        }
+                        bar-touch := TouchArea {
+                            pointer-event(e) => {
+                                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                    root.seek((self.mouse-y - thumb.height / 2) / Math.max(1px, track.height - thumb.height));
+                                }
+                            }
+                            moved => {
+                                if (self.pressed) {
+                                    root.seek((self.mouse-y - thumb.height / 2) / Math.max(1px, track.height - thumb.height));
+                                }
+                            }
+                        }
+                    }
+                  }
+                  // horizontal scrollbar (hidden when everything fits or text wraps)
+                  hbar := Rectangle {
+                      height: root.show-hbar ? 14px : 0px;
+                      visible: root.show-hbar;
+                      background: Theme.header-bg;
+                      border-color: Theme.border;
+                      border-width: 1px;
+                      hthumb := Rectangle {
+                          property <length> usable: hbar.width - 14px;
+                          width: Math.max(24px, usable * root.hthumb-ratio);
+                          x: (usable - self.width) * root.hthumb-pos;
+                          y: 2px;
+                          height: parent.height - 4px;
+                          border-radius: 4px;
+                          background: hbar-touch.pressed ? Theme.accent : Theme.scrollbar-thumb;
+                      }
+                      hbar-touch := TouchArea {
+                          pointer-event(e) => {
+                              if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                  root.hseek((self.mouse-x - hthumb.width / 2) / Math.max(1px, (hbar.width - 14px) - hthumb.width));
+                              }
+                          }
+                          moved => {
+                              if (self.pressed) {
+                                  root.hseek((self.mouse-x - hthumb.width / 2) / Math.max(1px, (hbar.width - 14px) - hthumb.width));
+                              }
+                          }
+                      }
+                  }
+                }
+            }
+
+            // footer: find / go-to input, or hints and position
+            Rectangle {
+                height: 26px;
+                background: Theme.header-bg;
+                HorizontalLayout {
+                    padding-left: Theme.pad;
+                    padding-right: Theme.pad;
+                    spacing: 8px;
+                    Text {
+                        visible: root.bar-mode > 0;
+                        text: root.bar-label;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                        max-width: root.bar-mode > 0 ? 1000px : 0px;
+                    }
+                    Rectangle {
+                        horizontal-stretch: root.bar-mode > 0 ? 1 : 0;
+                        max-width: root.bar-mode > 0 ? 10000px : 0px;
+                        clip: true;
+                        background: Theme.surface;
+                        border-color: Theme.accent;
+                        border-width: root.bar-mode > 0 ? 1px : 0px;
+                        bar-input := TextInput {
+                            x: 4px;
+                            width: parent.width - 8px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            font-size: Theme.font-size;
+                            single-line: true;
+                            accepted => {
+                                if (root.bar-mode == 1) {
+                                    root.find-submit(self.text);
+                                } else {
+                                    root.goto-submit(self.text);
+                                }
+                            }
+                            key-pressed(e) => {
+                                if (e.text == Key.Escape) {
+                                    root.close-bar();
+                                    return accept;
+                                }
+                                if (root.bar-mode == 1 && e.text == Key.F3) {
+                                    root.find-step(!e.modifiers.shift);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                    }
+                    Text {
+                        visible: root.bar-mode == 0;
+                        text: root.message != "" ? root.message : "F3 close/next  Ctrl+F find  Ctrl+G go to  H hex/text  L numbers  W wrap  Ctrl+C copy";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-size-small;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: root.bar-mode == 0 ? 1 : 0;
+                        max-width: root.bar-mode == 0 ? 10000px : 0px;
+                    }
+                    Text {
+                        text: root.position;
+                        color: Theme.text;
+                        font-size: Theme.font-size-small;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        keys.focus();
+    }
+}

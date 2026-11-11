@@ -1,0 +1,124 @@
+// "Target already exists" prompt: shows both files and the resolution choices.
+// Answers are numbered as mapped in features/fileops/run.rs:
+// 0 overwrite, 1 skip, 2 (unused), 3 overwrite all, 4 skip all, 5 overwrite older, 6 cancel;
+// the new name goes out through `renamed(name)`.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpTextField, DialogScope } from "fileop_parts.slint";
+
+component FileCard inherits Rectangle {
+    in property <string> role;
+    in property <string> name;
+    in property <string> info;
+    in property <string> hint;
+    horizontal-stretch: 1;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 2px;
+        Text { text: root.role; font-size: Theme.font-size-small; color: Theme.text-muted; }
+        Text { text: root.name; font-size: Theme.font-size; font-weight: 600; color: Theme.text; overflow: elide; }
+        Text { text: root.info; font-size: Theme.font-size; color: Theme.text; overflow: elide; }
+        Text { text: root.hint; font-size: Theme.font-size-small; color: Theme.accent; }
+    }
+}
+
+export component ConflictDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> source-name;
+    in property <string> source-info;
+    in property <string> target-name;
+    in property <string> target-info;
+    in property <string> source-hint;
+    in property <string> target-hint;
+    in property <string> target-dir;
+    // `same-file`: source and target are the same item (copy into its own folder): no Overwrite.
+    in property <bool> same-file: false;
+    // `single`: one item is being renamed (no Skip, no "all" buttons).
+    in property <bool> single: false;
+    in property <string> heading;
+    in property <string> suggested-name;
+    in property <string> rename-error;
+    callback resolved(int);
+    // The user typed a new name; the owner validates it and either closes the dialog or sets
+    // `rename-error`.
+    callback renamed(string);
+    // Set by the owner after filling the properties (the buttons choose their initial focus when created).
+    in property <bool> ready: false;
+    in-out property <bool> renaming: false;
+    in-out property <string> rename-text;
+    function start-rename() {
+        root.rename-text = root.suggested-name;
+        root.renaming = true;
+    }
+
+    title: "File already exists";
+    background: Theme.bg;
+    preferred-width: 560px;
+    always-on-top: true;
+
+    DialogScope {
+        cancel => { root.resolved(6); }
+        confirm => {
+            if root.renaming { root.renamed(root.rename-text); }
+            else if root.same-file { root.start-rename(); }
+            else { root.resolved(0); }
+        }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            Text {
+                text: root.heading != "" ? root.heading : (root.same-file ? "Source and target are the same file, in " + root.target-dir : "The target already exists in " + root.target-dir);
+                font-size: Theme.font-size;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                FileCard { role: "Replace with (source):"; name: root.source-name; info: root.source-info; hint: root.source-hint; }
+                FileCard { role: "Existing file (target):"; name: root.target-name; info: root.target-info; hint: root.target-hint; }
+            }
+            if root.renaming: VerticalLayout {
+                spacing: 6px;
+                Text { text: "New name:"; font-size: Theme.font-size-small; color: Theme.text-muted; }
+                OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.rename-text;
+                    invalid: root.rename-error != "";
+                    accepted(t) => { root.renamed(t); }
+                }
+                Text {
+                    text: root.rename-error;
+                    visible: root.rename-error != "";
+                    font-size: Theme.font-size-small;
+                    color: Theme.marked-text;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    OpButton { text: "Back"; clicked => { root.renaming = false; } }
+                    OpButton { text: "Rename"; primary: true; clicked => { root.renamed(root.rename-text); } }
+                }
+            }
+            if root.ready && !root.renaming: HorizontalLayout {
+                spacing: 6px;
+                OpButton { init => { if root.same-file { self.focus-button(); } } text: "Rename..."; primary: root.same-file; clicked => { root.start-rename(); } }
+                OpButton { init => { if !root.same-file { self.focus-button(); } } text: "Overwrite"; primary: !root.same-file; enabled: !root.same-file; clicked => { root.resolved(0); } }
+                if !root.single: OpButton { text: "Skip"; clicked => { root.resolved(1); } }
+                Rectangle { horizontal-stretch: 1; }
+                if root.single: OpButton { text: "Cancel"; clicked => { root.resolved(6); } }
+            }
+            if root.ready && !root.renaming && !root.single: HorizontalLayout {
+                spacing: 6px;
+                OpButton { text: "Overwrite all"; enabled: !root.same-file; clicked => { root.resolved(3); } }
+                OpButton { text: "Skip all"; clicked => { root.resolved(4); } }
+                OpButton { text: "Overwrite older"; enabled: !root.same-file; clicked => { root.resolved(5); } }
+                Rectangle { horizontal-stretch: 1; }
+                OpButton { text: "Cancel"; clicked => { root.resolved(6); } }
+            }
+        }
+    }
+}

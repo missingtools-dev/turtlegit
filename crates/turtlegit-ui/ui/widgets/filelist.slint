@@ -1,0 +1,282 @@
+// FileList: virtualized checkable list of changed files (commit / revert / stash dialogs).
+// The widget is dumb: all state lives in Rust (src/widgets/filelist.rs `FileListController`,
+// pure logic in turtlegit_core::git::filelist). It never needs more than the visible rows.
+//
+// Properties (in)
+//   rows         [FileRow]   checked, status (0 none 1 M 2 A 3 D 4 R 5 ? 6 U), letter, dir
+//                            (dimmed, with trailing slash), name, staged
+//   cursor       int         keyboard cursor row (-1 none); the widget scrolls to keep it visible
+//   counts-text  string      "12 of 40 selected"
+//   filter       in-out string   text of the filter box
+//   empty-text   string      shown when there are no rows ("No changes")
+//   show-untracked-button bool  show the "Untracked" preset button (default true)
+//   readonly     bool        no checkboxes and no select-preset buttons (viewer lists such as
+//                            the Diff window); clicks only move the cursor (default false)
+// Callbacks
+//   toggled(row)                       checkbox clicked, or Space on the cursor row
+//   preset(int)                        header buttons: 0 all, 1 none, 2 invert, 3 changed
+//                                      (tracked only), 4 untracked
+//   filter-edited(string)
+//   row-clicked(row)                   sets the cursor in the host
+//   row-double-clicked(row)            e.g. open the diff
+//   context-requested(row, x, y)       right click; x/y relative to the widget
+//   move-cursor(int)                   Up/Down/PgUp/PgDn/Home/End as a row delta (Home = -1000000)
+//   activate-cursor()                  Enter
+// Functions: focus-list()
+//
+// Typical host .slint:
+//   FileList {
+//       rows: root.files; cursor: root.file-cursor; counts-text: root.file-counts;
+//       toggled(r) => { root.file-toggled(r); }  preset(p) => { root.file-preset(p); }
+//       filter-edited(t) => { root.file-filter(t); }  row-clicked(r) => { root.file-click(r); }
+//       row-double-clicked(r) => { root.file-open(r); }  move-cursor(d) => { root.file-move(d); }
+//   }
+// and in Rust `FileListController` provides the matching handler methods.
+import { Button, LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { GitTheme } from "gittheme.slint";
+
+export struct FileRow {
+    checked: bool,
+    status: int,
+    letter: string,
+    dir: string,
+    name: string,
+    staged: bool,
+}
+
+component CheckMark inherits Rectangle {
+    in property <bool> checked;
+    width: 14px;
+    height: 14px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.text-muted;
+    border-radius: 3px;
+    background: root.checked ? Theme.accent : transparent;
+    if root.checked: Path {
+        width: 10px;
+        height: 8px;
+        x: 2px;
+        y: 3px;
+        viewbox-width: 10;
+        viewbox-height: 8;
+        commands: "M 1 4 L 4 7 L 9 1";
+        stroke: white;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+}
+
+component Tool inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 22px;
+    width: label.preferred-width + 14px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: ta.pressed ? Theme.border : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    label := Text {
+        text: root.text;
+        font-size: Theme.font-size-small;
+        color: Theme.text;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component FileList inherits Rectangle {
+    in property <[FileRow]> rows;
+    in property <int> cursor: -1;
+    in property <string> counts-text;
+    in-out property <string> filter;
+    in property <string> empty-text: "No changes";
+    in property <bool> show-untracked-button: true;
+    in property <bool> readonly: false;
+
+    callback toggled(int);
+    callback preset(int);
+    callback filter-edited(string);
+    callback row-clicked(int);
+    callback row-double-clicked(int);
+    callback context-requested(int, length, length);
+    callback move-cursor(int);
+    callback activate-cursor();
+
+    public function focus-list() { fs.focus(); }
+
+    out property <int> page-size: max(1, floor(list.visible-height / Theme.row-height) - 1);
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius;
+    clip: true;
+
+    function reveal(row: int) {
+        if row < 0 { return; }
+        if row * Theme.row-height < -list.content-y {
+            list.content-y = -(row * Theme.row-height);
+        } else if (row + 1) * Theme.row-height > -list.content-y + list.visible-height {
+            list.content-y = -((row + 1) * Theme.row-height - list.visible-height);
+        }
+    }
+    changed cursor => { root.reveal(root.cursor); }
+
+    VerticalLayout {
+        // toolbar
+        Rectangle {
+            height: 30px;
+            background: Theme.header-bg;
+            HorizontalLayout {
+                padding-left: Theme.pad;
+                padding-right: Theme.pad;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 4px;
+                if !root.readonly: Tool { text: "All"; clicked => { root.preset(0); } }
+                if !root.readonly: Tool { text: "None"; clicked => { root.preset(1); } }
+                if !root.readonly: Tool { text: "Invert"; clicked => { root.preset(2); } }
+                if !root.readonly: Tool { text: "Changed"; clicked => { root.preset(3); } }
+                if root.show-untracked-button && !root.readonly: Tool { text: "Untracked"; clicked => { root.preset(4); } }
+                Rectangle { horizontal-stretch: 1; }
+                filter-edit := LineEdit {
+                    width: 180px;
+                    height: 22px;
+                    font-size: Theme.font-size-small;
+                    placeholder-text: "Filter...";
+                    text <=> root.filter;
+                    edited(t) => { root.filter-edited(t); }
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        // rows
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            list := ListView {
+                for row[i] in root.rows: Rectangle {
+                    height: Theme.row-height;
+                    width: list.visible-width;
+                    clip: true;
+                    background: i == root.cursor && fs.has-focus ? Theme.cursor-bg
+                        : mod(i, 2) == 0 ? Theme.surface : Theme.surface-alt;
+                    if i == root.cursor: Rectangle {
+                        border-width: 1px;
+                        border-color: fs.has-focus ? Theme.accent : Theme.text-muted;
+                    }
+                    HorizontalLayout {
+                        padding-left: Theme.pad;
+                        padding-right: Theme.pad;
+                        spacing: 8px;
+                        if !root.readonly: CheckMark {
+                            y: (parent.height - self.height) / 2;
+                            checked: row.checked;
+                        }
+                        Text {
+                            width: 14px;
+                            text: row.letter;
+                            font-family: Theme.mono-font;
+                            font-size: Theme.font-size;
+                            font-weight: 700;
+                            color: GitTheme.status-color(row.status);
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                        // directory dimmed, file name normal; the pair is clipped as a whole
+                        Rectangle {
+                            clip: true;
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                alignment: start;
+                                Text {
+                                    text: row.dir;
+                                    font-size: Theme.font-size;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: clip;
+                                }
+                                Text {
+                                    text: row.name;
+                                    font-size: Theme.font-size;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: clip;
+                                }
+                            }
+                        }
+                    }
+                    TouchArea {
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down {
+                                fs.focus();
+                                if e.button == PointerEventButton.left {
+                                    root.row-clicked(i);
+                                    if !root.readonly && self.mouse-x < Theme.pad + 22px {
+                                        root.toggled(i);
+                                    }
+                                } else if e.button == PointerEventButton.right {
+                                    root.row-clicked(i);
+                                    root.context-requested(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                                }
+                            }
+                        }
+                        double-clicked => {
+                            if root.readonly || self.mouse-x >= Theme.pad + 22px {
+                                root.row-double-clicked(i);
+                            }
+                        }
+                    }
+                }
+            }
+            if root.rows.length == 0: Text {
+                text: root.empty-text;
+                color: Theme.text-muted;
+                font-size: Theme.font-size;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            fs := FocusScope {
+                width: 0;
+                height: 0;
+                key-pressed(e) => {
+                    if e.text == Key.UpArrow { root.move-cursor(-1); return accept; }
+                    if e.text == Key.DownArrow { root.move-cursor(1); return accept; }
+                    if e.text == Key.PageUp { root.move-cursor(-root.page-size); return accept; }
+                    if e.text == Key.PageDown { root.move-cursor(root.page-size); return accept; }
+                    if e.text == Key.Home { root.move-cursor(-1000000); return accept; }
+                    if e.text == Key.End { root.move-cursor(1000000); return accept; }
+                    if e.text == " " && !root.readonly { root.toggled(root.cursor); return accept; }
+                    if e.text == Key.Return { root.activate-cursor(); return accept; }
+                    return reject;
+                }
+            }
+        }
+
+        // footer
+        Rectangle {
+            height: 22px;
+            background: Theme.header-bg;
+            Text {
+                x: Theme.pad;
+                width: parent.width - 2 * Theme.pad;
+                height: parent.height;
+                text: root.counts-text;
+                font-size: Theme.font-size-small;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+    }
+}

@@ -1,0 +1,303 @@
+// "Find commit" search dialog, opened from the RevisionPicker of the git dialogs
+// (src/features/git_commit_search.rs). Filters: branch / tag (or all branches), since / until,
+// message text (phrase or every word), author, path. Results come page by page.
+//
+// Keys: Enter in a field or on a check box runs the search; with the focus in the result list
+// Up/Down/PageUp/PageDown/Home/End move, Enter (or a double click) picks the commit; Esc closes
+// only this dialog. After a search the focus moves to the list.
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { RefPicker, RefRow } from "../widgets/refpicker.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct HitRow {
+    short: string,
+    subject: string,
+    author: string,
+    date: string,
+    refs: string,
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    width: 64px;
+}
+
+export component CommitSearchDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <[RefRow]> ref-rows;
+    in-out property <string> ref-text;
+    in-out property <bool> all-branches: false;
+    in-out property <string> since;
+    in-out property <string> until;
+    in-out property <string> message;
+    in-out property <bool> all-words: false;
+    in-out property <string> author;
+    in-out property <string> path;
+    in-out property <bool> hide-merges: false;
+    in property <[HitRow]> hits;
+    in-out property <int> cursor: -1;
+    in property <string> status;
+    in property <string> error;
+    in property <bool> busy: false;
+    in property <bool> more: false;
+    callback ref-edited(string);
+    callback ref-chosen(int);
+    callback search();
+    callback load-more();
+    callback pick(int);
+    callback cancelled();
+    // Rows move by this many per page key press.
+    property <int> page-size: 10;
+    property <length> row-h: Theme.row-height;
+
+    title: "Find commit";
+    background: Theme.bg;
+    preferred-width: 780px;
+    preferred-height: 580px;
+    min-width: 640px;
+    min-height: 480px;
+    always-on-top: true;
+
+    function goto(i: int) {
+        root.cursor = max(0, min(root.hits.length - 1, i));
+        if root.cursor * root.row-h < -list.content-y {
+            list.content-y = -(root.cursor * root.row-h);
+        } else if (root.cursor + 1) * root.row-h > -list.content-y + list.visible-height {
+            list.content-y = -((root.cursor + 1) * root.row-h - list.visible-height);
+        }
+    }
+    function move-cursor(delta: int) {
+        if root.hits.length == 0 { return; }
+        if delta > 0 && root.cursor >= root.hits.length - 1 && root.more && !root.busy {
+            root.load-more();
+            return;
+        }
+        root.goto(root.cursor < 0 ? (delta > 0 ? 0 : 0) : root.cursor + delta);
+    }
+    /// Focus the result list (after a search delivered rows).
+    public function focus-list() {
+        list-fs.focus();
+    }
+    /// Focus the first filter field (initial focus).
+    public function focus-first() {
+        msg.focus-input();
+    }
+
+    fs := DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { root.search(); }
+        confirm-enabled: !root.busy;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Message:"; }
+                msg := OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.message;
+                    placeholder-text: "text in the commit message";
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+                OpCheckBox {
+                    text: "All words";
+                    checked <=> root.all-words;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Author:"; }
+                OpTextField {
+                    text <=> root.author;
+                    placeholder-text: "name or e-mail";
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+                Label { text: "Path:"; width: 40px; }
+                OpTextField {
+                    text <=> root.path;
+                    placeholder-text: "file or folder";
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Since:"; }
+                OpTextField {
+                    text <=> root.since;
+                    placeholder-text: "YYYY-MM-DD";
+                    invalid: root.error != "" && (self.text != "");
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+                Label { text: "Until:"; width: 40px; }
+                OpTextField {
+                    text <=> root.until;
+                    placeholder-text: "YYYY-MM-DD";
+                    invalid: root.error != "" && (self.text != "");
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Branch:"; }
+                RefPicker {
+                    text <=> root.ref-text;
+                    rows: root.ref-rows;
+                    placeholder: "Current branch (HEAD)";
+                    opacity: root.all-branches ? 0.5 : 1;
+                    horizontal-stretch: 1;
+                    edited(t) => { root.ref-edited(t); }
+                    chosen(r) => { root.ref-chosen(r); }
+                    accepted(t) => { root.search(); }
+                }
+                OpCheckBox {
+                    text: "All branches";
+                    checked <=> root.all-branches;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpCheckBox {
+                    text: "Hide merges";
+                    checked <=> root.hide-merges;
+                }
+                OpButton {
+                    text: root.busy ? "Searching..." : "Search";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.search(); }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: Theme.surface;
+                border-width: list-fs.has-focus ? 2px : 1px;
+                border-color: list-fs.has-focus ? Theme.accent : Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                list := ListView {
+                    for h[i] in root.hits: Rectangle {
+                        height: root.row-h;
+                        width: list.visible-width;
+                        background: i == root.cursor ? Theme.cursor-bg
+                            : ta.has-hover ? Theme.surface-alt : transparent;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 8px;
+                            Text {
+                                width: 60px;
+                                text: h.short;
+                                font-family: Theme.mono-font;
+                                font-size: Theme.font-size;
+                                color: GitTheme.link;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 80px;
+                                text: h.subject;
+                                font-size: Theme.font-size;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                visible: h.refs != "";
+                                max-width: 160px;
+                                text: h.refs;
+                                font-size: Theme.font-size-small;
+                                color: GitTheme.success;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                width: 110px;
+                                text: h.author;
+                                font-size: Theme.font-size-small;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                width: 100px;
+                                text: h.date;
+                                font-size: Theme.font-size-small;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ta := TouchArea {
+                            clicked => { root.cursor = i; list-fs.focus(); }
+                            double-clicked => { root.cursor = i; root.pick(i); }
+                        }
+                    }
+                }
+                if root.hits.length == 0: Text {
+                    text: root.busy ? "Searching..." : "Enter filters and press Search (Enter). Leave all empty to list recent commits.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-size;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    x: Theme.pad;
+                    width: parent.width - 2 * Theme.pad;
+                }
+                list-fs := FocusScope {
+                    width: 0;
+                    height: 0;
+                    key-pressed(e) => {
+                        if e.text == Key.UpArrow { root.move-cursor(-1); return accept; }
+                        if e.text == Key.DownArrow { root.move-cursor(1); return accept; }
+                        if e.text == Key.PageUp { root.move-cursor(-root.page-size); return accept; }
+                        if e.text == Key.PageDown { root.move-cursor(root.page-size); return accept; }
+                        if e.text == Key.Home { root.goto(0); return accept; }
+                        if e.text == Key.End { root.goto(root.hits.length - 1); return accept; }
+                        if e.text == Key.Return {
+                            if root.cursor >= 0 { root.pick(root.cursor); } else { root.search(); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+
+            Text {
+                text: root.error != "" ? root.error : root.status;
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton {
+                    text: "Load more";
+                    enabled: root.more && !root.busy;
+                    clicked => { root.load-more(); }
+                }
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                OpButton {
+                    text: "Select";
+                    primary: true;
+                    enabled: root.cursor >= 0 && root.cursor < root.hits.length;
+                    clicked => { root.pick(root.cursor); }
+                }
+            }
+        }
+    }
+}

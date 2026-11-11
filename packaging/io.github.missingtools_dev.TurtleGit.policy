@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<!--
+  Polkit policy of TurtleGIT's administrator mode.
+  The application is never run as root: an administrator tab starts
+      pkexec /usr/bin/turtlegit --admin-helper
+  and the desktop's polkit agent asks for the password. The helper only performs a fixed set of file
+  operations (see docs/dev/ADMIN_HELPER.md). install.sh rewrites the exec.path annotation when the
+  program is installed below another prefix than /usr.
+-->
+<policyconfig>
+  <vendor>TurtleGIT</vendor>
+  <vendor_url>https://github.com/missingtools-dev/turtlegit</vendor_url>
+  <icon_name>turtlegit</icon_name>
+
+  <action id="io.github.missingtools_dev.TurtleGit.admin-helper">
+    <description>Work with protected files in TurtleGIT</description>
+    <message>TurtleGIT needs administrator rights to work with protected files in this tab</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/turtlegit</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

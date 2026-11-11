@@ -1,0 +1,615 @@
+// DiffView: reusable side-by-side / unified diff widget (step 0.4b).
+//
+// PUBLIC API
+//   Structs   DiffRange { start, len }       changed char (column) range inside a line
+//             DiffLine  { kind, left-*, right-* }   one visible row, see below
+//   Properties (in)
+//     lines          [DiffLine]   visible rows; supplied by the Rust `DiffViewModel`
+//                                 (crates/turtlegit-ui/src/widgets/diffview.rs), lazily
+//     unified        bool         false = side-by-side (default), true = inline
+//     change-starts  [int]        visible-row index of every change block (Rust supplies)
+//     gutter-chars   int          width of the line-number gutters in characters
+//     max-chars-left / max-chars-right   longest line per side (for horizontal scroll;
+//                                 unified mode uses max-chars-left)
+//     left-label / right-label   header captions (e.g. "HEAD:file.rs" / "Working tree")
+//   Properties (in-out)
+//     current-change int          index into change-starts of the last visited change (-1)
+//     sel-from / sel-to  int      selected visible-row range (-1 = none), may be reversed
+//   Properties (out)
+//     mono-ok        bool         the configured mono font really renders monospace
+//     font-name      string       family actually used
+//   Functions (public)
+//     next-change() / prev-change()   scroll to the next / previous change block
+//     scroll-to-row(int)              scroll so the row is near the top
+//     copy-selection()                copy the selected rows' text to the clipboard
+//     select-all() / clear-selection()
+//   Callbacks
+//     row-clicked(row, side)          a row was pressed; side 0 = left half, 1 = right
+//     fold-clicked(row)               a "N unchanged lines" row was clicked: the owner
+//                                     expands it (Rust: DiffViewModel::expand_fold) and
+//                                     must refresh change-starts
+//     selection-text(from, to, side) -> string
+//                                     asked on copy; Rust returns the text of the rows
+//   Interaction
+//     click = select row, shift+click = extend, drag = extend, Ctrl+C = copy rows,
+//     Ctrl+A = select all rows, double-click a cell = switch that cell to a read-only
+//     text field (real character selection / native Ctrl+C within that one line; the
+//     mode ends when another row is clicked). Shift+wheel or horizontal wheel scrolls
+//     horizontally; each side has its own horizontal scrollbar, vertical scrolling is
+//     shared because both sides live in the same row.
+//
+// DiffLine.kind: 0 equal, 1 insert, 2 delete, 3 replace, 4 fold marker.
+//   side-by-side: left-* / right-* are the two cells (empty no/text = absent cell).
+//   unified: left-no = old line number, right-no = new line number, left-text/left-hl =
+//   the text. Fold rows carry their label in left-text.
+// Colours come only from Theme (diff-* tokens), so light and dark work.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct DiffRange {
+    start: int,
+    len: int,
+}
+
+export struct DiffLine {
+    kind: int,
+    left-no: string,
+    left-text: string,
+    left-hl: [DiffRange],
+    right-no: string,
+    right-text: string,
+    right-hl: [DiffRange],
+}
+
+component HScroll inherits Rectangle {
+    in property <length> content-w;
+    in property <length> view-w;
+    in-out property <length> pos;
+    property <length> max-pos: max(0px, content-w - view-w);
+    property <length> thumb-w: max(24px, min(self.width, self.width * view-w / max(content-w, 1px)));
+    property <length> press-x;
+    property <length> press-pos;
+    height: 12px;
+    background: Theme.surface-alt;
+    visible: max-pos > 0px;
+    Rectangle {
+        x: max-pos > 0px ? (parent.width - thumb-w) * clamp(root.pos / max-pos, 0, 1) : 0px;
+        y: 2px;
+        width: thumb-w;
+        height: parent.height - 4px;
+        border-radius: 4px;
+        background: ta.has-hover || ta.pressed ? Theme.text-muted : Theme.border;
+    }
+
+    ta := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.press-x = self.mouse-x;
+                root.press-pos = root.pos;
+            }
+        }
+        moved => {
+            if self.pressed && root.width > thumb-w {
+                root.pos = clamp(root.press-pos + (self.mouse-x - root.press-x) * root.max-pos / (root.width - thumb-w), 0px, root.max-pos);
+            }
+        }
+        scroll-event(e) => {
+            root.pos = clamp(root.pos - e.delta-x, 0px, root.max-pos);
+            accept
+        }
+    }
+}
+
+// One side of a row: gutter(s) + code text clipped and shifted by `hx`.
+component CodeCell inherits Rectangle {
+    in property <string> no;
+    in property <string> no2;
+    in property <bool> two-gutters: false;
+    in property <string> text;
+    in property <[DiffRange]> hl;
+    in property <color> word-bg;
+    in property <bool> show-hl: true;
+    in property <length> char-w;
+    in property <length> gutter-w;
+    in property <length> hx;
+    in property <string> font;
+    in property <bool> text-mode: false;
+    in property <bool> selected: false;
+    property <length> total-gutter: two-gutters ? gutter-w * 2 : gutter-w;
+    clip: true;
+
+    // selection tint under the text so the text stays crisp
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: root.selected ? Theme.cursor-bg.with-alpha(0.6) : transparent;
+    }
+
+    Rectangle {
+        x: root.total-gutter;
+        y: 0;
+        width: parent.width - root.total-gutter;
+        height: parent.height;
+        clip: true;
+        for r in root.hl: Rectangle {
+            visible: root.show-hl;
+            x: Theme.pad + r.start * root.char-w - root.hx;
+            y: 0;
+            height: parent.height;
+            width: r.len * root.char-w;
+            background: root.word-bg;
+        }
+
+        if !root.text-mode: Text {
+            x: Theme.pad - root.hx;
+            y: 0;
+            width: self.preferred-width;
+            height: parent.height;
+            text: root.text;
+            font-family: root.font;
+            font-size: Theme.font-size;
+            color: Theme.text;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+        if root.text-mode: TextInput {
+            x: Theme.pad;
+            y: 0;
+            width: parent.width - Theme.pad;
+            height: parent.height;
+            text: root.text;
+            read-only: true;
+            single-line: true;
+            font-family: root.font;
+            font-size: Theme.font-size;
+            color: Theme.text;
+            vertical-alignment: center;
+            selection-background-color: Theme.selection-bg;
+            selection-foreground-color: Theme.selection-text;
+            init => {
+                self.focus();
+            }
+        }
+    }
+
+    // gutter(s)
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.total-gutter;
+        height: parent.height;
+        background: Theme.surface-alt;
+        Text {
+            x: 0;
+            y: 0;
+            width: root.gutter-w - Theme.pad;
+            height: parent.height;
+            text: root.no;
+            color: Theme.diff-gutter-text;
+            font-family: root.font;
+            font-size: Theme.font-size-small;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        if root.two-gutters: Text {
+            x: root.gutter-w;
+            y: 0;
+            width: root.gutter-w - Theme.pad;
+            height: parent.height;
+            text: root.no2;
+            color: Theme.diff-gutter-text;
+            font-family: root.font;
+            font-size: Theme.font-size-small;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component DiffRowItem inherits Rectangle {
+    in property <DiffLine> line;
+    in property <int> idx;
+    in property <bool> unified;
+    in property <bool> selected;
+    in property <int> text-row;
+    in property <int> text-side;
+    in property <bool> show-hl;
+    in property <length> char-w;
+    in property <length> gutter-w;
+    in property <length> hx-left;
+    in property <length> hx-right;
+    in property <string> font;
+    callback pressed(int /* idx */, int /* side */, bool /* shift */);
+    callback dragged(int /* target idx */);
+    callback dbl-clicked(int /* idx */, int /* side */);
+    callback fold-clicked(int);
+    callback h-scrolled(int /* side */, length /* delta */);
+    property <length> half: (self.width - 1px) / 2;
+    property <int> k: line.kind;
+    height: Theme.row-height;
+
+    if k == 4: Rectangle {
+        background: fold-ta.has-hover ? Theme.cursor-bg : Theme.diff-hunk-bg;
+        Text {
+            x: Theme.pad * 2;
+            text: "\u{22EF}  " + root.line.left-text;
+            color: Theme.text-muted;
+            font-size: Theme.font-size-small;
+            vertical-alignment: center;
+            height: parent.height;
+        }
+
+        fold-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.fold-clicked(root.idx);
+            }
+        }
+    }
+    if k != 4 && !root.unified: Rectangle {
+        // content cells first, TouchArea last on top is avoided so text mode stays editable:
+        // the TouchArea is declared before the cells and cells never capture the pointer.
+        ta := TouchArea {
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    root.pressed(root.idx, self.mouse-x < root.half + 1px ? 0 : 1, e.modifiers.shift);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.dragged(root.idx + Math.floor(self.mouse-y / Theme.row-height));
+                }
+            }
+            double-clicked => {
+                root.dbl-clicked(root.idx, self.mouse-x < root.half + 1px ? 0 : 1);
+            }
+            scroll-event(e) => {
+                if e.delta-x != 0 {
+                    root.h-scrolled(self.mouse-x < root.half + 1px ? 0 : 1, e.delta-x);
+                    return accept;
+                }
+                if e.modifiers.shift && e.delta-y != 0 {
+                    root.h-scrolled(self.mouse-x < root.half + 1px ? 0 : 1, e.delta-y);
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        CodeCell {
+            x: 0;
+            width: root.half;
+            height: parent.height;
+            background: k == 2 || k == 3 ? Theme.diff-del-bg : (k == 1 ? Theme.surface-alt : Theme.surface);
+            no: root.line.left-no;
+            text: root.line.left-text;
+            hl: root.line.left-hl;
+            word-bg: Theme.diff-del-word-bg;
+            show-hl: root.show-hl;
+            char-w: root.char-w;
+            gutter-w: root.gutter-w;
+            hx: root.hx-left;
+            font: root.font;
+            text-mode: root.text-row == root.idx && root.text-side == 0 && root.line.left-no != "";
+            selected: root.selected;
+        }
+
+        Rectangle {
+            x: root.half;
+            width: 1px;
+            background: Theme.border;
+        }
+
+        CodeCell {
+            x: root.half + 1px;
+            width: root.half;
+            height: parent.height;
+            background: k == 1 || k == 3 ? Theme.diff-add-bg : (k == 2 ? Theme.surface-alt : Theme.surface);
+            no: root.line.right-no;
+            text: root.line.right-text;
+            hl: root.line.right-hl;
+            word-bg: Theme.diff-add-word-bg;
+            show-hl: root.show-hl;
+            char-w: root.char-w;
+            gutter-w: root.gutter-w;
+            hx: root.hx-right;
+            font: root.font;
+            text-mode: root.text-row == root.idx && root.text-side == 1 && root.line.right-no != "";
+            selected: root.selected;
+        }
+    }
+    if k != 4 && root.unified: Rectangle {
+        ta2 := TouchArea {
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    root.pressed(root.idx, 0, e.modifiers.shift);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.dragged(root.idx + Math.floor(self.mouse-y / Theme.row-height));
+                }
+            }
+            double-clicked => {
+                root.dbl-clicked(root.idx, 0);
+            }
+            scroll-event(e) => {
+                if e.delta-x != 0 {
+                    root.h-scrolled(0, e.delta-x);
+                    return accept;
+                }
+                if e.modifiers.shift && e.delta-y != 0 {
+                    root.h-scrolled(0, e.delta-y);
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        CodeCell {
+            width: parent.width;
+            height: parent.height;
+            background: k == 2 ? Theme.diff-del-bg : (k == 1 ? Theme.diff-add-bg : Theme.surface);
+            no: root.line.left-no;
+            no2: root.line.right-no;
+            two-gutters: true;
+            text: root.line.left-text;
+            hl: root.line.left-hl;
+            word-bg: k == 2 ? Theme.diff-del-word-bg : Theme.diff-add-word-bg;
+            show-hl: root.show-hl;
+            char-w: root.char-w;
+            gutter-w: root.gutter-w;
+            hx: root.hx-left;
+            font: root.font;
+            text-mode: root.text-row == root.idx;
+            selected: root.selected;
+        }
+    }
+}
+
+export component DiffView inherits Rectangle {
+    in property <[DiffLine]> lines;
+    in property <bool> unified: false;
+    in property <[int]> change-starts;
+    in property <int> gutter-chars: 4;
+    in property <int> max-chars-left: 0;
+    in property <int> max-chars-right: 0;
+    in property <string> left-label;
+    in property <string> right-label;
+    in-out property <int> current-change: -1;
+    in-out property <int> sel-from: -1;
+    in-out property <int> sel-to: -1;
+    out property <bool> mono-ok: primary-ok || alt-ok;
+    out property <string> font-name: primary-ok ? Theme.mono-font : (alt-ok ? "monospace" : Theme.mono-font);
+    callback row-clicked(int, int);
+    callback fold-clicked(int);
+    callback selection-text(int, int, int) -> string;
+
+    property <bool> primary-ok: probe-ok(mono-i.width, mono-w.width);
+    property <bool> alt-ok: probe-ok(alt-i.width, alt-w.width);
+    property <length> char-w: used-w.width / 10;
+    property <length> gutter-w: (gutter-chars + 1) * char-w + Theme.pad;
+    property <int> anchor: -1;
+    property <int> sel-side: 1;
+    property <int> text-row: -1;
+    property <int> text-side: 0;
+    property <length> hx-left;
+    property <length> hx-right;
+    property <length> avail-w: unified ? list.visible-width : (list.visible-width - 1px) / 2;
+    background: Theme.surface;
+    clip: true;
+
+    pure function probe-ok(a: length, b: length) -> bool {
+        abs(a - b) < 0.5px && a > 0px
+    }
+
+    // Hidden probes: measure the real advance width of the configured fonts.
+    mono-i := Text {
+        visible: false;
+        text: "iiiiiiiiii";
+        font-family: Theme.mono-font;
+        font-size: Theme.font-size;
+    }
+
+    mono-w := Text {
+        visible: false;
+        text: "WWWWWWWWWW";
+        font-family: Theme.mono-font;
+        font-size: Theme.font-size;
+    }
+
+    used-w := Text {
+        visible: false;
+        text: "WWWWWWWWWW";
+        font-family: root.font-name;
+        font-size: Theme.font-size;
+    }
+
+    alt-i := Text {
+        visible: false;
+        text: "iiiiiiiiii";
+        font-family: "monospace";
+        font-size: Theme.font-size;
+    }
+
+    alt-w := Text {
+        visible: false;
+        text: "WWWWWWWWWW";
+        font-family: "monospace";
+        font-size: Theme.font-size;
+    }
+
+    public function scroll-to-row(r: int) {
+        list.content-y = -clamp((r - 2) * Theme.row-height, 0px, max(0px, list.content-height - list.visible-height));
+    }
+    public function next-change() {
+        if root.change-starts.length > 0 {
+            root.current-change = min(root.current-change + 1, root.change-starts.length - 1);
+            root.scroll-to-row(root.change-starts[root.current-change]);
+        }
+    }
+    public function prev-change() {
+        if root.change-starts.length > 0 {
+            root.current-change = max(root.current-change - 1, 0);
+            root.scroll-to-row(root.change-starts[root.current-change]);
+        }
+    }
+    public function clear-selection() {
+        root.sel-from = -1;
+        root.sel-to = -1;
+        root.anchor = -1;
+        root.text-row = -1;
+    }
+    public function select-all() {
+        root.text-row = -1;
+        root.anchor = 0;
+        root.sel-from = 0;
+        root.sel-to = root.lines.length - 1;
+    }
+    public function copy-selection() {
+        if root.sel-from >= 0 {
+            clip.text = root.selection-text(min(root.sel-from, root.sel-to), max(root.sel-from, root.sel-to), root.unified ? 0 : root.sel-side);
+            clip.select-all();
+            clip.copy();
+        }
+    }
+
+    // Clipboard route: Slint exposes no direct clipboard API, but TextInput.copy() copies its
+    // selection. A tiny off-screen TextInput gets the text, selects it all and copies.
+    clip := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        enabled: false;
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.modifiers.control && e.text == "c" {
+                root.copy-selection();
+                return accept;
+            }
+            if e.modifiers.control && e.text == "a" {
+                root.select-all();
+                return accept;
+            }
+            if e.text == Key.Escape {
+                root.clear-selection();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            // header with the two captions
+            Rectangle {
+                height: Theme.header-height;
+                background: Theme.header-bg;
+                if !root.unified: Rectangle {
+                    Text {
+                        x: Theme.pad;
+                        width: root.avail-w - Theme.pad;
+                        text: root.left-label;
+                        color: Theme.text;
+                        font-size: Theme.font-size-small;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        x: root.avail-w + 1px + Theme.pad;
+                        width: parent.width - self.x;
+                        text: root.right-label;
+                        color: Theme.text;
+                        font-size: Theme.font-size-small;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if root.unified: Text {
+                    x: Theme.pad;
+                    text: root.left-label + "  \u{2192}  " + root.right-label;
+                    color: Theme.text;
+                    font-size: Theme.font-size-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            list := ListView {
+                vertical-stretch: 1;
+                for line[i] in root.lines: DiffRowItem {
+                    line: line;
+                    idx: i;
+                    unified: root.unified;
+                    selected: root.sel-from >= 0 && i >= min(root.sel-from, root.sel-to) && i <= max(root.sel-from, root.sel-to);
+                    text-row: root.text-row;
+                    text-side: root.text-side;
+                    show-hl: root.mono-ok;
+                    char-w: root.char-w;
+                    gutter-w: root.gutter-w;
+                    hx-left: root.hx-left;
+                    hx-right: root.hx-right;
+                    font: root.font-name;
+                    pressed(idx, side, shift) => {
+                        fs.focus();
+                        root.text-row = -1;
+                        root.sel-side = side;
+                        if shift && root.anchor >= 0 {
+                            root.sel-to = idx;
+                        } else {
+                            root.anchor = idx;
+                            root.sel-from = idx;
+                            root.sel-to = idx;
+                        }
+                        root.row-clicked(idx, side);
+                    }
+                    dragged(target) => {
+                        root.sel-to = clamp(target, 0, root.lines.length - 1);
+                    }
+                    dbl-clicked(idx, side) => {
+                        root.text-row = idx;
+                        root.text-side = side;
+                    }
+                    fold-clicked(idx) => {
+                        fs.focus();
+                        root.clear-selection();
+                        root.fold-clicked(idx);
+                    }
+                    h-scrolled(side, d) => {
+                        if side == 0 || root.unified {
+                            root.hx-left = clamp(root.hx-left - d, 0px, max(0px, root.max-chars-left * root.char-w + 4 * Theme.pad - (root.avail-w - root.gutter-w * (root.unified ? 2 : 1))));
+                        } else {
+                            root.hx-right = clamp(root.hx-right - d, 0px, max(0px, root.max-chars-right * root.char-w + 4 * Theme.pad - (root.avail-w - root.gutter-w)));
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 12px;
+                HScroll {
+                    x: 0;
+                    width: root.avail-w;
+                    content-w: root.max-chars-left * root.char-w + 4 * Theme.pad;
+                    view-w: root.avail-w - root.gutter-w * (root.unified ? 2 : 1);
+                    pos <=> root.hx-left;
+                }
+
+                if !root.unified: HScroll {
+                    x: root.avail-w + 1px;
+                    width: parent.width - self.x;
+                    content-w: root.max-chars-right * root.char-w + 4 * Theme.pad;
+                    view-w: root.avail-w - root.gutter-w;
+                    pos <=> root.hx-right;
+                }
+            }
+        }
+    }
+}

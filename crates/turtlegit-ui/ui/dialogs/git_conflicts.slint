@@ -1,0 +1,414 @@
+// Conflict list window (src/features/git_conflicts.rs, action git.conflicts) with the
+// "operation in progress" banner, per-file resolution buttons, bulk actions, the continue
+// prompt, and a small confirmation window for git.abort / git.skip.
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { ListView } from "std-widgets.slint";
+import { OpButton, DialogScope, TabStop } from "fileop_parts.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+
+export struct ConflictRow {
+    path: string,
+    /// "both modified", "deleted by us", ...
+    badge: string,
+    /// Second badge: "binary", "submodule", "mode"; may be empty.
+    tag: string,
+    /// Explanation (special conflicts); may be empty.
+    explain: string,
+    /// Binary size / hash comparison; may be empty.
+    info: string,
+    resolved: bool,
+    checked: bool,
+    can-editor: bool,
+    can-ours: bool,
+    can-theirs: bool,
+    can-tool: bool,
+    can-mark: bool,
+    can-edit: bool,
+    can-diff: bool,
+    /// Kind specific choices (keep / accept deletion / use our name ...); empty hides the button.
+    c1: string,
+    c2: string,
+    c3: string,
+    /// c2 destroys data (accept deletion): red.
+    c2-danger: bool,
+}
+
+/// Compact "operation in progress" banner: `MERGING`, `REBASING 2/5`, names of ours and
+/// theirs, optional note (the rebase swap). Hidden when `title` is empty.
+export component OperationBanner inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> note;
+    visible: root.title != "";
+    height: root.title == "" ? 0px : lay.preferred-height + 12px;
+    background: GitTheme.banner-warn-bg;
+    border-width: 1px;
+    border-color: GitTheme.log-warning;
+    border-radius: Theme.radius;
+    lay := VerticalLayout {
+        padding: 6px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: root.title;
+                font-weight: 700;
+                color: GitTheme.log-warning;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.detail;
+                color: Theme.text;
+                font-size: Theme.font-size-small;
+                horizontal-stretch: 1;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+        if root.note != "": Text {
+            text: root.note;
+            color: Theme.text-muted;
+            font-size: Theme.font-size-small;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component MiniButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    callback clicked();
+    height: 22px;
+    min-width: 40px;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: Theme.border;
+    background: ta.pressed ? Theme.cursor-bg : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    TabStop { activated => { root.clicked(); } }
+    ta := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            font-size: Theme.font-size-small;
+            color: root.danger ? Theme.marked-text : Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: GitTheme.st-conflicted;
+    visible: root.text != "";
+    width: root.text == "" ? 0px : t.preferred-width + 12px;
+    height: 18px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.tint;
+    t := Text {
+        text: root.text;
+        font-size: 11px;
+        color: root.tint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component GitConflictsWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading;
+    in property <string> banner-title;
+    in property <string> banner-detail;
+    in property <string> banner-note;
+    in property <[ConflictRow]> rows;
+    /// "Resolved: 3 of 7"
+    in property <string> progress-text;
+    in property <float> progress: 0;
+    in property <string> note;
+    in property <bool> busy;
+    /// All conflicts resolved while an operation waits: show the continue prompt.
+    in property <bool> ready;
+    in property <string> ready-text;
+    in property <string> continue-text: "Continue";
+    in property <string> abort-text;
+    in property <string> skip-text;
+    in property <string> empty-text: "No conflicted files.";
+    in property <bool> all-checked;
+    /// In-window confirmation.
+    in-out property <bool> confirm-visible;
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    in property <string> confirm-ok: "OK";
+    /// The confirm button is the primary one (abort / skip); otherwise Cancel is.
+    in property <bool> confirm-ok-primary: false;
+    callback row-action(int, string);
+    callback toggle-check(int);
+    callback toggle-all();
+    callback take-ours-selected();
+    callback take-theirs-selected();
+    callback mark-all-resolved();
+    callback continue-clicked();
+    callback abort-clicked();
+    callback skip-clicked();
+    callback refresh();
+    callback close-clicked();
+    callback confirm-accepted();
+    callback confirm-cancelled();
+
+    title: "Resolve conflicts";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 940px;
+    preferred-height: 600px;
+    min-width: 700px;
+    min-height: 380px;
+
+    pure function row-height(r: ConflictRow) -> length {
+        if r.resolved { return 34px; }
+        return 34px + (r.explain != "" ? 32px : 0px) + (r.info != "" ? 18px : 0px) + 30px;
+    }
+
+    DialogScope {
+        init => { self.focus(); }
+        cancel => { if root.confirm-visible { root.confirm-cancelled(); } else { root.close-clicked(); } }
+        confirm => { if !root.confirm-visible { root.close-clicked(); } }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            Text {
+                text: root.heading;
+                color: Theme.text;
+                font-weight: 700;
+            }
+            OperationBanner {
+                title: root.banner-title;
+                detail: root.banner-detail;
+                note: root.banner-note;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.progress-text;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: Theme.surface-alt;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.progress, 0, 1);
+                        height: parent.height;
+                        border-radius: 4px;
+                        background: GitTheme.success;
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                ListView {
+                    for r[i] in root.rows: Rectangle {
+                        height: root.row-height(r);
+                                                Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: Theme.border;
+                        }
+                        VerticalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad + 12px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                height: 24px;
+                                spacing: 8px;
+                                if !r.resolved: Rectangle {
+                                    width: 16px;
+                                    y: 4px;
+                                    height: 16px;
+                                    border-width: 1px;
+                                    border-radius: 2px;
+                                    border-color: r.checked ? Theme.accent : Theme.border;
+                                    background: r.checked ? Theme.accent : Theme.surface;
+                                    TouchArea { clicked => { root.toggle-check(i); } }
+                                    if r.checked: Text {
+                                        text: "✓";
+                                        color: Theme.on-accent;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if r.resolved: Text {
+                                    text: "✓";
+                                    width: 16px;
+                                    color: GitTheme.success;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: r.path;
+                                    color: r.resolved ? Theme.text-muted : Theme.text;
+                                    font-weight: r.resolved ? 400 : 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if r.resolved: Text {
+                                    text: "resolved";
+                                    color: GitTheme.success;
+                                    font-size: Theme.font-size-small;
+                                    vertical-alignment: center;
+                                }
+                                if !r.resolved: Badge {
+                                    y: 3px;
+                                    text: r.badge;
+                                }
+                                if !r.resolved: Badge {
+                                    y: 3px;
+                                    text: r.tag;
+                                    tint: Theme.text-muted;
+                                }
+                            }
+                            if !r.resolved && r.explain != "": Text {
+                                text: r.explain;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-size-small;
+                                wrap: word-wrap;
+                                height: 29px;
+                            }
+                            if !r.resolved && r.info != "": Text {
+                                text: r.info;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-size-small;
+                                height: 15px;
+                                overflow: elide;
+                            }
+                            if !r.resolved: HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                height: 22px;
+                                if r.can-editor: MiniButton { text: "Merge editor"; clicked => { root.row-action(i, "editor"); } }
+                                if r.can-ours: MiniButton { text: "Take ours"; clicked => { root.row-action(i, "ours"); } }
+                                if r.can-theirs: MiniButton { text: "Take theirs"; clicked => { root.row-action(i, "theirs"); } }
+                                if r.c1 != "": MiniButton { text: r.c1; clicked => { root.row-action(i, "c1"); } }
+                                if r.c2 != "": MiniButton { text: r.c2; danger: r.c2-danger; clicked => { root.row-action(i, "c2"); } }
+                                if r.c3 != "": MiniButton { text: r.c3; clicked => { root.row-action(i, "c3"); } }
+                                if r.can-tool: MiniButton { text: "External tool"; clicked => { root.row-action(i, "tool"); } }
+                                if r.can-diff: MiniButton { text: "Show diff"; clicked => { root.row-action(i, "diff"); } }
+                                if r.can-edit: MiniButton { text: "Open in editor"; clicked => { root.row-action(i, "edit"); } }
+                                if r.can-mark: MiniButton { text: "Mark resolved"; clicked => { root.row-action(i, "mark"); } }
+                            }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Text {
+                    text: root.empty-text;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            // bulk actions
+            HorizontalLayout {
+                spacing: 8px;
+                OpButton { text: root.all-checked ? "Select none" : "Select all"; clicked => { root.toggle-all(); } }
+                OpButton { text: "Take ours for selected"; enabled: !root.busy; clicked => { root.take-ours-selected(); } }
+                OpButton { text: "Take theirs for selected"; enabled: !root.busy; clicked => { root.take-theirs-selected(); } }
+                OpButton { text: "Mark all resolved"; enabled: !root.busy; clicked => { root.mark-all-resolved(); } }
+            }
+            if root.ready: Rectangle {
+                height: rl.preferred-height + 14px;
+                background: GitTheme.banner-ok-bg;
+                border-width: 1px;
+                border-color: GitTheme.success;
+                border-radius: Theme.radius;
+                rl := HorizontalLayout {
+                    padding: 7px;
+                    spacing: 10px;
+                    Text {
+                        text: root.ready-text;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        OpButton {
+                            text: root.continue-text;
+                            primary: true;
+                            enabled: !root.busy;
+                            clicked => { root.continue-clicked(); }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: root.note == "" ? " " : root.note;
+                color: GitTheme.log-warning;
+                font-size: Theme.font-size-small;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                if root.abort-text != "": OpButton { text: root.abort-text; danger: true; enabled: !root.busy; clicked => { root.abort-clicked(); } }
+                if root.skip-text != "": OpButton { text: root.skip-text; enabled: !root.busy; clicked => { root.skip-clicked(); } }
+                Rectangle { horizontal-stretch: 1; }
+                OpButton { text: root.busy ? "Working..." : "Refresh"; clicked => { root.refresh(); } }
+                OpButton { text: "Close"; primary: true; clicked => { root.close-clicked(); } }
+            }
+        }
+    }
+    if root.confirm-visible: ConfirmOverlay {
+        title: root.confirm-title;
+        text: root.confirm-text;
+        ok-label: root.confirm-ok;
+        ok-primary: root.confirm-ok-primary;
+        accepted => { root.confirm-accepted(); }
+        cancelled => { root.confirm-cancelled(); }
+    }
+}
+
+/// Confirmation for `git.abort` / `git.skip` started from the menu or a shortcut.
+export component GitOpConfirmDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading: "Confirm";
+    in property <string> text;
+    in property <string> ok-label: "OK";
+    callback accepted();
+    callback cancelled();
+    title: root.heading;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 520px;
+    preferred-height: 220px;
+    min-width: 420px;
+    min-height: 200px;
+    ConfirmOverlay {
+        title: root.heading;
+        text: root.text;
+        ok-label: root.ok-label;
+        ok-primary: true;
+        accepted => { root.accepted(); }
+        cancelled => { root.cancelled(); }
+    }
+}

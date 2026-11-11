@@ -1,0 +1,88 @@
+// Stash push dialog (src/features/git_stash.rs, action git.stash).
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+
+export component GitStashDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    /// "Branch main: 3 changed file(s)".
+    in property <string> info;
+    in-out property <string> message;
+    in-out property <bool> include-untracked: true;
+    in-out property <bool> keep-index: false;
+    /// Text of the "only the selected paths" checkbox; empty hides it.
+    in property <string> only-label;
+    in-out property <bool> only-selected: false;
+    in property <string> error;
+    in property <bool> can-run: true;
+    callback accepted();
+    callback cancelled();
+
+    title: "Stash changes";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 500px;
+    preferred-height: 300px;
+    min-width: 400px;
+
+    DialogScope {
+        init => { msg-field.focus-all(); }
+        cancel => { root.cancelled(); }
+        confirm => { root.accepted(); }
+        confirm-enabled: root.can-run;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            Text {
+                text: root.info;
+                color: Theme.text;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Message (optional)";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+            }
+            msg-field := OpTextField {
+                text <=> root.message;
+                accepted(t) => { if root.can-run { root.accepted(); } }
+            }
+            OpCheckBox {
+                text: "Include untracked files";
+                checked <=> root.include-untracked;
+            }
+            OpCheckBox {
+                text: "Keep the index (staged changes stay in the working tree)";
+                checked <=> root.keep-index;
+            }
+            if root.only-label != "": OpCheckBox {
+                text: root.only-label;
+                checked <=> root.only-selected;
+            }
+            Text {
+                text: "The changes are saved in a new stash entry and the working tree is reset to HEAD. Restore them later from 'Stash list...'.";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                OpButton {
+                    text: "Stash";
+                    primary: true;
+                    enabled: root.can-run;
+                    clicked => { root.accepted(); }
+                }
+            }
+        }
+    }
+}

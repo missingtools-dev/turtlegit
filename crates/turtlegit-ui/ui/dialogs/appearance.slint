@@ -1,0 +1,66 @@
+// Settings > Appearance: colour theme and hidden files (features/settings_appearance.rs).
+import { CheckBox, ComboBox } from "std-widgets.slint";
+import { DialogScope, OpButton } from "fileop_parts.slint";
+import { Theme } from "../widgets/theme.slint";
+
+export component AppearanceDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    /// 0 system, 1 light, 2 dark.
+    in-out property <int> theme-index;
+    in-out property <bool> show-hidden;
+    callback theme-changed(int);
+    callback hidden-changed(bool);
+    callback close-clicked();
+
+    title: "Appearance";
+    preferred-width: 420px;
+    min-width: 320px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    always-on-top: true;
+
+    DialogScope {
+        cancel => { root.close-clicked(); }
+        confirm => { root.close-clicked(); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            Text {
+                text: "Colour theme";
+                color: Theme.text;
+                font-weight: 700;
+            }
+            ComboBox {
+                model: ["System", "Light", "Dark"];
+                current-index: root.theme-index;
+                selected(v) => {
+                    root.theme-index = self.current-index;
+                    root.theme-changed(self.current-index);
+                }
+            }
+            Text {
+                text: "Hidden files";
+                color: Theme.text;
+                font-weight: 700;
+            }
+            CheckBox {
+                text: "Show hidden files (dotfiles) in both panes";
+                checked: root.show-hidden;
+                toggled => {
+                    root.show-hidden = self.checked;
+                    root.hidden-changed(self.checked);
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                OpButton {
+                    init => { self.focus-button(); }
+                    text: "Close";
+                    primary: true;
+                    clicked => { root.close-clicked(); }
+                }
+            }
+        }
+    }
+}

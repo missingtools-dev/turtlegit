@@ -1,0 +1,288 @@
+// Commit dialog (features/git_commit.rs, `git.commit`, Ctrl+K). All state lives in Rust;
+// this file only lays things out and forwards user actions.
+//
+// Properties (in): repo-text, branch-text, merge-note (non-empty while a merge is in progress),
+//   subject-hint ("Subject: 43 characters (limit 50/72)") + hint-level (0 ok, 1 > 50, 2 > 72),
+//   identity-missing (user.name / user.email unset), error, busy,
+//   files / file-cursor / file-counts (the FileList, see widgets/filelist.slint),
+//   confirm-visible / confirm-title / confirm-text / confirm-ok (the ConfirmOverlay).
+// In-out: message, amend, signoff, show-unversioned, show-author, author-name, author-email,
+//   author-date, id-name, id-email.
+// Callbacks: commit(), cancel(), message-edited(string), amend-toggled(bool),
+//   unversioned-toggled(bool), save-identity(), file-toggled/-preset/-filter/-click/-open/-move
+//   (forwarded from the FileList), file-menu(row, action) with action 0 diff, 1 restore,
+//   2 add to .gitignore, 3 open, 4 show log; confirm-accepted(), confirm-cancelled().
+import { LineEdit, TextEdit } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { FileList, FileRow } from "../widgets/filelist.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+import { OpButton, OpCheckBox, DialogScope } from "fileop_parts.slint";
+
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    callback clicked();
+    height: 24px;
+    background: ta.has-hover ? Theme.cursor-bg : transparent;
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.text;
+        font-size: Theme.font-size;
+        color: root.danger ? GitTheme.failure : Theme.text;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component GitCommitDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> repo-text;
+    in property <string> branch-text;
+    in property <string> merge-note;
+    in property <string> subject-hint;
+    in property <int> hint-level: 0;
+    in property <bool> identity-missing: false;
+    in property <string> error;
+    in property <bool> busy: false;
+    in property <[FileRow]> files;
+    in property <int> file-cursor: -1;
+    in property <string> file-counts;
+    in property <bool> confirm-visible: false;
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    in property <string> confirm-ok: "OK";
+    in-out property <string> message;
+    in-out property <bool> amend: false;
+    in-out property <bool> signoff: false;
+    in-out property <bool> show-unversioned: true;
+    in-out property <bool> show-author: false;
+    in-out property <string> author-name;
+    in-out property <string> author-email;
+    in-out property <string> author-date;
+    in-out property <string> id-name;
+    in-out property <string> id-email;
+
+    callback commit();
+    callback cancel();
+    callback message-edited(string);
+    callback amend-toggled(bool);
+    callback unversioned-toggled(bool);
+    callback save-identity();
+    callback file-toggled(int);
+    callback file-preset(int);
+    callback file-filter(string);
+    callback file-click(int);
+    callback file-open(int);
+    callback file-move(int);
+    callback file-menu(int, int);
+    callback confirm-accepted();
+    callback confirm-cancelled();
+
+    property <length> menu-x;
+    property <length> menu-y;
+    property <int> menu-row: -1;
+
+    title: "Commit - " + root.repo-text;
+    preferred-width: 780px;
+    preferred-height: 700px;
+    min-width: 560px;
+    min-height: 520px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        init => { msg.focus(); }
+        cancel => { if !root.confirm-visible { root.cancel(); } }
+        confirm => { root.commit(); }
+        confirm-enabled: !root.busy && !root.confirm-visible;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "Repository:"; color: Theme.text-muted; vertical-alignment: center; }
+                Text {
+                    text: root.repo-text;
+                    color: Theme.text;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text { text: "Branch:"; color: Theme.text-muted; vertical-alignment: center; }
+                Text {
+                    text: root.branch-text;
+                    color: Theme.accent;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.merge-note != "": Rectangle {
+                height: note.preferred-height + 12px;
+                background: Theme.diff-hunk-bg;
+                border-radius: Theme.radius;
+                note := Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: root.merge-note;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    height: parent.height;
+                }
+            }
+
+            // message
+            VerticalLayout {
+                spacing: 3px;
+                vertical-stretch: 0;
+                alignment: start;
+                HorizontalLayout {
+                    Text { text: "Message"; color: Theme.text-muted; horizontal-stretch: 1; }
+                    Text {
+                        text: root.subject-hint;
+                        font-size: Theme.font-size-small;
+                        color: root.hint-level == 2 ? GitTheme.failure
+                            : root.hint-level == 1 ? GitTheme.log-warning : Theme.text-muted;
+                    }
+                }
+                msg := TextEdit {
+                    height: 110px;
+                    font-size: Theme.font-size;
+                    wrap: word-wrap;
+                    text <=> root.message;
+                    edited(t) => { root.message-edited(t); }
+                }
+            }
+
+            // options
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+                OpCheckBox {
+                    text: "Amend previous commit";
+                    checked <=> root.amend;
+                    toggled => { root.amend-toggled(self.checked); }
+                }
+                OpCheckBox { text: "Sign off"; checked <=> root.signoff; }
+                OpCheckBox { text: "Set author / date..."; checked <=> root.show-author; }
+            }
+            if root.show-author: HorizontalLayout {
+                spacing: 6px;
+                LineEdit { placeholder-text: "Author name"; text <=> root.author-name; horizontal-stretch: 1; }
+                LineEdit { placeholder-text: "Author email"; text <=> root.author-email; horizontal-stretch: 1; }
+                LineEdit { placeholder-text: "Date (e.g. 2024-05-01 12:00)"; text <=> root.author-date; horizontal-stretch: 1; }
+            }
+
+            if root.identity-missing: Rectangle {
+                background: Theme.diff-hunk-bg;
+                border-radius: Theme.radius;
+                height: idl.preferred-height + 16px;
+                idl := VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: "Git does not know who you are (user.name / user.email are not set). Enter them to store them in your global git configuration:";
+                        wrap: word-wrap;
+                        color: Theme.text;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        LineEdit { placeholder-text: "Your name"; text <=> root.id-name; horizontal-stretch: 1; }
+                        LineEdit { placeholder-text: "you@example.com"; text <=> root.id-email; horizontal-stretch: 1; }
+                        OpButton { text: "Save"; clicked => { root.save-identity(); } }
+                    }
+                }
+            }
+
+            files := FileList {
+                vertical-stretch: 1;
+                min-height: 140px;
+                rows: root.files;
+                cursor: root.file-cursor;
+                counts-text: root.file-counts;
+                empty-text: "No changes";
+                toggled(r) => { root.file-toggled(r); }
+                preset(p) => { root.file-preset(p); }
+                filter-edited(t) => { root.file-filter(t); }
+                row-clicked(r) => { root.file-click(r); }
+                row-double-clicked(r) => { root.file-open(r); }
+                move-cursor(d) => { root.file-move(d); }
+                activate-cursor() => { root.file-open(root.file-cursor); }
+                context-requested(r, x, y) => {
+                    root.menu-row = r;
+                    root.menu-x = files.absolute-position.x + x;
+                    root.menu-y = files.absolute-position.y + y;
+                    menu.show();
+                }
+            }
+
+            OpCheckBox {
+                text: "Show unversioned files";
+                checked <=> root.show-unversioned;
+                toggled => { root.unversioned-toggled(self.checked); }
+            }
+
+            if root.error != "": Text {
+                text: root.error;
+                color: GitTheme.failure;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Text {
+                    text: "Ctrl+Enter commits";
+                    font-size: Theme.font-size-small;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                OpButton { text: "Cancel"; clicked => { root.cancel(); } }
+                OpButton {
+                    text: root.amend ? "Amend commit" : "Commit";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.commit(); }
+                }
+            }
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 240px;
+        height: 5 * 24px + 8px;
+        Rectangle {
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius;
+            VerticalLayout {
+                padding: 4px;
+                MenuItem { text: "Show changes (diff)"; clicked => { root.file-menu(root.menu-row, 0); } }
+                MenuItem { text: "Restore (discard changes)..."; danger: true; clicked => { root.file-menu(root.menu-row, 1); } }
+                MenuItem { text: "Add to .gitignore"; clicked => { root.file-menu(root.menu-row, 2); } }
+                MenuItem { text: "Open"; clicked => { root.file-menu(root.menu-row, 3); } }
+                MenuItem { text: "Show log"; clicked => { root.file-menu(root.menu-row, 4); } }
+            }
+        }
+    }
+
+    if root.confirm-visible: ConfirmOverlay {
+        width: root.width;
+        height: root.height;
+        title: root.confirm-title;
+        text: root.confirm-text;
+        ok-label: root.confirm-ok;
+        accepted => { root.confirm-accepted(); }
+        cancelled => { root.confirm-cancelled(); }
+    }
+}

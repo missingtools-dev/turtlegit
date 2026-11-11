@@ -1,0 +1,102 @@
+// Small diff preview window (features/git_diff_preview.rs, `show_file_diff`): the shared
+// DiffView plus a header and a few buttons. The later full Diff dialog can reuse the Rust
+// function; this window only shows one file.
+// Properties: heading (file + what is compared), summary, note (shown instead of the diff,
+// e.g. for binary files), the DiffView properties (see widgets/diffview.slint), unified.
+// Callbacks: fold-clicked(int), selection-text(int, int, int) -> string, mode-changed(bool),
+// close-clicked().
+import { Theme } from "../widgets/theme.slint";
+import { DiffView, DiffLine, DiffRange } from "../widgets/diffview.slint";
+import { OpButton, DialogScope } from "fileop_parts.slint";
+export { DiffLine, DiffRange }
+
+export component GitDiffPreviewWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading;
+    in property <string> summary;
+    in property <string> note;
+    in property <[DiffLine]> lines;
+    in property <[int]> change-starts;
+    in property <int> gutter-chars: 4;
+    in property <int> max-chars-left;
+    in property <int> max-chars-right;
+    in property <string> left-label;
+    in property <string> right-label;
+    in-out property <bool> unified: false;
+    callback fold-clicked(int);
+    callback selection-text(int, int, int) -> string;
+    callback mode-changed(bool);
+    callback close-clicked();
+
+    title: root.heading;
+    preferred-width: 980px;
+    preferred-height: 640px;
+    min-width: 480px;
+    min-height: 300px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        cancel => { root.close-clicked(); }
+        confirm => { root.close-clicked(); }
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.heading;
+                    color: Theme.text;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.summary;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                OpButton { text: "Previous change"; enabled: root.note == ""; clicked => { view.prev-change(); } }
+                OpButton { text: "Next change"; enabled: root.note == ""; clicked => { view.next-change(); } }
+                OpButton {
+                    text: root.unified ? "Side by side" : "Unified";
+                    enabled: root.note == "";
+                    clicked => {
+                        root.unified = !root.unified;
+                        view.clear-selection();
+                        root.mode-changed(root.unified);
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px;
+                border-color: Theme.border;
+                view := DiffView {
+                    visible: root.note == "";
+                    lines: root.lines;
+                    unified: root.unified;
+                    change-starts: root.change-starts;
+                    gutter-chars: root.gutter-chars;
+                    max-chars-left: root.max-chars-left;
+                    max-chars-right: root.max-chars-right;
+                    left-label: root.left-label;
+                    right-label: root.right-label;
+                    fold-clicked(r) => { root.fold-clicked(r); }
+                    selection-text(a, b, s) => { return root.selection-text(a, b, s); }
+                }
+                if root.note != "": Text {
+                    text: root.note;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                OpButton { init => { self.focus-button(); } text: "Close"; primary: true; clicked => { root.close-clicked(); } }
+            }
+        }
+    }
+}

@@ -1,0 +1,365 @@
+// Diff window (features/git_diff.rs, action `git.diff`) and the generic file compare
+// (`file.compare`): changed-files list on the left, the shared DiffView on the right.
+//
+// Properties (in): heading, header (what is compared), summary, info (notes: rename, mode
+//   change, line endings), note (shown instead of the diff: binary / too large / error),
+//   can-load-anyway, loading, git-mode (mode bar visible), show-files (file list visible),
+//   mode-names, files / file-cursor / file-counts (FileList, read-only), pickers
+//   (ref-a-rows/ref-b-rows), and the DiffView properties (widgets/diffview.slint).
+// In-out: mode-index, ref-a-text, ref-b-text, unified, fold, ignore-ws, patch-open, patch-path.
+// Callbacks: mode-selected(int), compare-clicked(), find-a-clicked/find-b-clicked (commit search), ref-a-edited/ref-a-chosen, ref-b-..., file-click,
+//   file-move, file-filter, fold-clicked, selection-text, unified-toggled(bool),
+//   fold-toggled(bool), ws-toggled(bool), load-anyway(), copy-diff(), save-patch(string),
+//   edit-file(), close-clicked(). Function: copy-to-clipboard(string).
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { OpButton, DialogScope } from "fileop_parts.slint";
+import { Theme } from "../widgets/theme.slint";
+import { DiffView, DiffLine, DiffRange } from "../widgets/diffview.slint";
+import { FileList, FileRow } from "../widgets/filelist.slint";
+import { RefPicker, RefRow } from "../widgets/refpicker.slint";
+export { DiffLine, DiffRange }
+
+export component GitDiffWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading: "Diff";
+    in property <string> header;
+    in property <string> summary;
+    in property <string> info;
+    in property <string> note;
+    in property <bool> can-load-anyway: false;
+    in property <bool> loading: false;
+    in property <bool> git-mode: true;
+    in property <bool> show-files: true;
+    in property <bool> has-file: false;
+    in property <[string]> mode-names: [];
+    in-out property <int> mode-index: 0;
+
+    in property <[FileRow]> files;
+    in property <int> file-cursor: -1;
+    in property <string> file-counts;
+
+    in property <[RefRow]> ref-a-rows;
+    in property <[RefRow]> ref-b-rows;
+    in-out property <string> ref-a-text;
+    in-out property <string> ref-b-text;
+
+    in property <[DiffLine]> lines;
+    in property <[int]> change-starts;
+    in property <int> gutter-chars: 4;
+    in property <int> max-chars-left;
+    in property <int> max-chars-right;
+    in property <string> left-label;
+    in property <string> right-label;
+    in-out property <bool> unified: false;
+    in-out property <bool> fold: true;
+    in-out property <bool> ignore-ws: false;
+    in-out property <bool> patch-open: false;
+    in-out property <string> patch-path;
+    in property <string> patch-error;
+
+    callback mode-selected(int);
+    callback compare-clicked();
+    callback ref-a-edited(string);
+    callback ref-a-chosen(int);
+    callback ref-b-edited(string);
+    callback ref-b-chosen(int);
+    callback find-a-clicked();
+    callback find-b-clicked();
+    callback file-click(int);
+    callback file-move(int);
+    callback file-filter(string);
+    callback fold-clicked(int);
+    callback selection-text(int, int, int) -> string;
+    callback unified-toggled(bool);
+    callback fold-toggled(bool);
+    callback ws-toggled(bool);
+    callback load-anyway();
+    callback copy-diff();
+    callback save-patch(string);
+    callback edit-file();
+    callback close-clicked();
+
+    /// Rust hands the text over; copied through a hidden TextInput (no direct clipboard API).
+    public function copy-to-clipboard(text: string) {
+        clip.text = text;
+        clip.select-all();
+        clip.copy();
+    }
+    clip := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        enabled: false;
+    }
+
+    title: root.heading;
+    preferred-width: 1100px;
+    preferred-height: 700px;
+    min-width: 640px;
+    min-height: 360px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    property <bool> diff-ok: root.note == "" && root.has-file;
+
+    DialogScope {
+        init => { self.focus(); }
+        cancel => { if root.patch-open { root.patch-open = false; } else { root.close-clicked(); } }
+        confirm => {
+            if root.patch-open { root.save-patch(root.patch-path); }
+            else if root.mode-index >= 3 { root.compare-clicked(); }
+        }
+        extra-key(e) => {
+            if e.text == Key.F3 || (e.modifiers.alt && e.text == Key.DownArrow) {
+                view.next-change();
+                return true;
+            }
+            if e.text == Key.F2 || (e.modifiers.alt && e.text == Key.UpArrow) {
+                view.prev-change();
+                return true;
+            }
+            return false;
+        }
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+
+            if root.git-mode: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Compare:";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: root.mode-names;
+                    current-index <=> root.mode-index;
+                    selected(v) => { root.mode-selected(root.mode-index); }
+                    min-width: 150px;
+                    preferred-width: 220px;
+                }
+                if root.mode-index == 3: Text {
+                    text: "HEAD  vs";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                if root.mode-index == 4: RefPicker {
+                    text <=> root.ref-a-text;
+                    rows: root.ref-a-rows;
+                    placeholder: "Old revision";
+                    edited(t) => { root.ref-a-edited(t); }
+                    chosen(r) => { root.ref-a-chosen(r); }
+                    accepted(t) => { root.compare-clicked(); }
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                }
+                if root.mode-index == 4: Text {
+                    text: "vs";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                if root.mode-index >= 3: RefPicker {
+                    text <=> root.ref-b-text;
+                    rows: root.ref-b-rows;
+                    placeholder: root.mode-index == 4 ? "New revision" : "Revision (branch, tag, commit, HEAD~N)";
+                    edited(t) => { root.ref-b-edited(t); }
+                    chosen(r) => { root.ref-b-chosen(r); }
+                    accepted(t) => { root.compare-clicked(); }
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                }
+                if root.mode-index >= 3: OpButton {
+                    text: "Compare";
+                    primary: true;
+                    clicked => { root.compare-clicked(); }
+                }
+                if root.mode-index < 3: Rectangle { horizontal-stretch: 1; }
+            }
+            // Second row (the first is too narrow at the minimum window size): commit search.
+            if root.git-mode && root.mode-index >= 3: HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if root.mode-index == 4: OpButton {
+                    text: "Find old commit...";
+                    clicked => { root.find-a-clicked(); }
+                }
+                OpButton {
+                    text: root.mode-index == 4 ? "Find new commit..." : "Find commit...";
+                    clicked => { root.find-b-clicked(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.header;
+                    color: Theme.text;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.loading ? "Loading..." : root.summary;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+
+                if root.show-files: FileList {
+                    width: 260px;
+                    rows: root.files;
+                    cursor: root.file-cursor;
+                    counts-text: root.file-counts;
+                    readonly: true;
+                    empty-text: root.loading ? "Loading..." : "No changes";
+                    row-clicked(r) => { root.file-click(r); }
+                    row-double-clicked(r) => { root.file-click(r); }
+                    move-cursor(d) => { root.file-move(d); }
+                    filter-edited(t) => { root.file-filter(t); }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        OpButton {
+                            text: "Prev";
+                            enabled: root.diff-ok;
+                            clicked => { view.prev-change(); }
+                        }
+                        OpButton {
+                            text: "Next";
+                            enabled: root.diff-ok;
+                            clicked => { view.next-change(); }
+                        }
+                        OpButton {
+                            text: root.unified ? "Side by side" : "Unified";
+                            enabled: root.diff-ok;
+                            clicked => {
+                                root.unified = !root.unified;
+                                view.clear-selection();
+                                root.unified-toggled(root.unified);
+                            }
+                        }
+                        OpButton {
+                            text: "Fold";
+                            primary: root.fold;
+                            enabled: root.diff-ok;
+                            clicked => {
+                                root.fold = !root.fold;
+                                root.fold-toggled(root.fold);
+                            }
+                        }
+                        OpButton {
+                            text: "Ignore whitespace";
+                            primary: root.ignore-ws;
+                            enabled: root.diff-ok;
+                            clicked => {
+                                root.ignore-ws = !root.ignore-ws;
+                                root.ws-toggled(root.ignore-ws);
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        OpButton {
+                            text: "Copy diff";
+                            enabled: root.diff-ok;
+                            clicked => { root.copy-diff(); }
+                        }
+                        OpButton {
+                            text: "Save patch...";
+                            enabled: root.has-file;
+                            clicked => { root.patch-open = true; }
+                        }
+                        OpButton {
+                            text: "Edit";
+                            enabled: root.has-file;
+                            clicked => { root.edit-file(); }
+                        }
+                    }
+                    if root.info != "": Text {
+                        text: root.info;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        view := DiffView {
+                            visible: root.note == "";
+                            lines: root.lines;
+                            unified: root.unified;
+                            change-starts: root.change-starts;
+                            gutter-chars: root.gutter-chars;
+                            max-chars-left: root.max-chars-left;
+                            max-chars-right: root.max-chars-right;
+                            left-label: root.left-label;
+                            right-label: root.right-label;
+                            fold-clicked(r) => { root.fold-clicked(r); }
+                            selection-text(a, b, s) => { return root.selection-text(a, b, s); }
+                        }
+                        if root.note != "": VerticalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            Text {
+                                text: root.note;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            if root.can-load-anyway: HorizontalLayout {
+                                alignment: center;
+                                OpButton {
+                                    text: "Load anyway";
+                                    clicked => { root.load-anyway(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.patch-open: HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: "Save patch to:";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                pe := LineEdit {
+                    text <=> root.patch-path;
+                    placeholder-text: "/path/to/changes.patch";
+                    horizontal-stretch: 1;
+                    accepted(t) => { root.save-patch(t); }
+                }
+                OpButton {
+                    text: "Save";
+                    primary: true;
+                    clicked => { root.save-patch(root.patch-path); }
+                }
+                OpButton {
+                    text: "Cancel";
+                    clicked => { root.patch-open = false; }
+                }
+            }
+            if root.patch-open && root.patch-error != "": Text {
+                text: root.patch-error;
+                color: Theme.marked-text;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                OpButton { text: "Close"; clicked => { root.close-clicked(); } }
+            }
+        }
+    }
+}

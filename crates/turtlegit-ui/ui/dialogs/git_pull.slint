@@ -1,0 +1,137 @@
+// "Pull" dialog (src/features/git_pull.rs, action git.pull).
+import { ComboBox } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, OpCheckBox, OpTextField, DialogScope } from "fileop_parts.slint";
+
+component Label inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-size-small;
+}
+
+export component GitPullDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <[string]> remotes;
+    in-out property <string> remote;
+    in-out property <string> remote-branch;
+    /// 0 merge, 1 rebase, 2 fast-forward only.
+    in-out property <int> mode: 0;
+    in-out property <bool> autostash: false;
+    in-out property <bool> prune: false;
+    in-out property <bool> tags: false;
+    in-out property <bool> set-upstream: true;
+    /// Current branch and its upstream.
+    in property <string> info;
+    /// Shown when the branch has no upstream configured (empty otherwise).
+    in property <string> notice;
+    in property <bool> show-set-upstream: false;
+    in property <string> error;
+    in property <bool> can-run: true;
+    callback changed();
+    callback pull();
+    callback cancel();
+
+    title: "Git Pull";
+    preferred-width: 520px;
+    preferred-height: 340px;
+    min-width: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        init => { branch-input.focus-input(); }
+        cancel => { root.cancel(); }
+        confirm => { root.pull(); }
+        confirm-enabled: root.can-run;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            Text {
+                text: root.info;
+                color: Theme.text;
+                wrap: word-wrap;
+                font-weight: 700;
+            }
+            if root.notice != "": Text {
+                text: root.notice;
+                color: GitTheme.log-warning;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Label { text: "Remote"; }
+                    ComboBox {
+                        model: root.remotes;
+                        current-value <=> root.remote;
+                        enabled: root.remotes.length > 0;
+                        selected(v) => { root.changed(); }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 2;
+                    Label { text: "Remote branch"; }
+                    branch-input := OpTextField {
+                        text <=> root.remote-branch;
+                        edited(t) => { root.changed(); }
+                        accepted(t) => { if root.can-run { root.pull(); } }
+                    }
+                }
+            }
+            if root.show-set-upstream: OpCheckBox {
+                text: "Set this remote branch as upstream of the current branch";
+                checked <=> root.set-upstream;
+            }
+            Label { text: "Integrate remote changes by"; }
+            ComboBox {
+                model: ["Merge", "Rebase local commits", "Fast-forward only (fail if diverged)"];
+                current-index <=> root.mode;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                OpCheckBox {
+                    text: "Autostash";
+                    checked <=> root.autostash;
+                }
+                OpCheckBox {
+                    text: "Prune";
+                    checked <=> root.prune;
+                }
+                OpCheckBox {
+                    text: "Fetch all tags";
+                    checked <=> root.tags;
+                }
+            }
+            Text {
+                text: root.autostash ? "Local changes are stashed before and re-applied after the pull."
+                    : "Without autostash the pull stops if local changes are in the way.";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                OpButton {
+                    text: "Pull";
+                    primary: true;
+                    enabled: root.can-run;
+                    clicked => { root.pull(); }
+                }
+            }
+        }
+    }
+}

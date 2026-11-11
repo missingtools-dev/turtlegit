@@ -1,0 +1,67 @@
+// Copy / Move confirmation: "Copy 3 items to:" with an editable destination.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpCheckBox, OpTextField, DialogScope } from "fileop_parts.slint";
+
+export component TransferDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> caption: "Copy";
+    in property <string> heading;
+    in property <string> ok-label: "Copy";
+    in-out property <string> text;
+    in property <string> error;
+    /// Keep owner and permissions of the copied items (initially the setting; this operation only).
+    in-out property <bool> keep-attrs: true;
+    callback accepted(string);
+    callback cancelled();
+
+    public function focus-field() { field.focus-all(); }
+
+    title: root.caption;
+    background: Theme.bg;
+    preferred-width: 520px;
+    always-on-top: true;
+
+    DialogScope {
+        init => { field.focus-all(); }
+        cancel => { root.cancelled(); }
+        confirm => { root.accepted(field.text); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            Text {
+                text: root.heading;
+                font-size: Theme.font-size;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            field := OpTextField {
+                text <=> root.text;
+                invalid: root.error != "";
+                accepted(t) => { root.accepted(t); }
+            }
+            Text {
+                text: root.error;
+                visible: root.error != "";
+                font-size: Theme.font-size-small;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            OpCheckBox {
+                text: "Keep owner and permissions";
+                checked <=> root.keep-attrs;
+            }
+            Text {
+                text: "Owner can only be kept when running as administrator.";
+                font-size: Theme.font-size-small;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                OpButton { text: root.ok-label; primary: true; clicked => { root.accepted(field.text); } }
+            }
+        }
+    }
+}

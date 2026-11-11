@@ -1,0 +1,81 @@
+// Standalone credential prompt: the app binary started as GIT_ASKPASS / SSH_ASKPASS helper
+// (src/features/git_askpass.rs). Properties: heading, prompt (text git/ssh passed), secret
+// (masked input), confirm (Yes/No buttons), info-only (OK only).
+// Callbacks: accepted(text), answered-yes(bool), cancelled().
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, DialogScope } from "fileop_parts.slint";
+
+export component AskpassDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading: "Git credentials";
+    in property <string> prompt;
+    in property <bool> secret: false;
+    in property <bool> confirm: false;
+    in property <bool> info-only: false;
+    in-out property <string> text;
+    callback accepted(string);
+    callback answered-yes(bool);
+    callback cancelled();
+
+    title: root.heading;
+    // The git progress window is always-on-top; the prompt must not hide behind it.
+    always-on-top: true;
+    preferred-width: 460px;
+    min-width: 340px;
+    // A wrapped Text does not grow the initial window height: the ssh host-key question is
+    // 6 lines and its Yes/No buttons were cut off, so give the window room explicitly.
+    preferred-height: (root.confirm || root.info-only) ? 260px : 150px;
+    min-height: 120px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    forward-focus: scope;
+
+    scope := DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { if root.confirm || root.info-only { root.answered-yes(true); } else { root.accepted(root.text); } }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            alignment: start;
+            Text {
+                text: root.prompt;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if !root.confirm && !root.info-only: LineEdit {
+                text <=> root.text;
+                input-type: root.secret ? InputType.password : InputType.text;
+                accepted(t) => { root.accepted(t); }
+                init => { self.focus(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if root.confirm: OpButton {
+                    text: "No";
+                    clicked => { root.answered-yes(false); }
+                }
+                if root.confirm: OpButton {
+                    text: "Yes";
+                    primary: true;
+                    clicked => { root.answered-yes(true); }
+                }
+                if root.info-only: OpButton {
+                    text: "OK";
+                    primary: true;
+                    clicked => { root.answered-yes(true); }
+                }
+                if !root.confirm && !root.info-only: OpButton {
+                    text: "Cancel";
+                    clicked => { root.cancelled(); }
+                }
+                if !root.confirm && !root.info-only: OpButton {
+                    text: "OK";
+                    primary: true;
+                    clicked => { root.accepted(root.text); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,69 @@
+// Colour tokens shared by the git dialogs and their widgets (progress window,
+// file list, ref picker). Built on `Theme`, so light and dark follow the system scheme.
+// Use these instead of literals in any git dialog.
+import { Theme } from "theme.slint";
+
+export global GitTheme {
+    // log line classes
+    out property <color> log-command: Theme.dark ? #7fb2ff : #1a5fb4;
+    out property <color> log-error: Theme.dark ? #ff7b72 : #c01c28;
+    out property <color> log-warning: Theme.dark ? #e5b567 : #8f5902;
+    out property <color> log-info: Theme.text-muted;
+    out property <color> log-progress: Theme.text-muted;
+    out property <color> success: Theme.dark ? #6fd08c : #1a7f37;
+    out property <color> failure: log-error;
+
+    // file status (letters/icons in the file list; see turtlegit_core::git::filelist::status_code)
+    out property <color> st-modified: Theme.dark ? #6cb0ff : #1c71d8;
+    out property <color> st-added: success;
+    out property <color> st-deleted: log-error;
+    out property <color> st-renamed: Theme.dark ? #c8a2f0 : #813d9c;
+    out property <color> st-untracked: Theme.dark ? #b0a58f : #7d6e52;
+    out property <color> st-conflicted: Theme.dark ? #ff9a52 : #c64600;
+
+    // banners
+    out property <color> banner-warn-bg: Theme.dark ? #3a2f17 : #fff3d6;
+    out property <color> banner-ok-bg: Theme.dark ? #1d3a26 : #def5e5;
+    out property <color> link: Theme.dark ? #7fb2ff : #1a5fb4;
+
+    // merge editor backgrounds (MergeTheme in mergeview.slint)
+    out property <color> merge-ours-bg: Theme.dark ? #1f3347 : #dbe9fb;
+    out property <color> merge-theirs-bg: Theme.dark ? #3a2747 : #eadbf7;
+    out property <color> merge-both-bg: Theme.dark ? #1f3d3b : #d6f0ec;
+    out property <color> merge-conflict-bg: Theme.dark ? #54401a : #fde3b4;
+    out property <color> merge-conflict-current-bg: Theme.dark ? #735619 : #f8c76a;
+    out property <color> merge-conflict-base-bg: Theme.dark ? #3d3220 : #fbefd6;
+    out property <color> merge-resolved-bg: Theme.dark ? #1f3a2a : #d9f2de;
+    out property <color> merge-auto-bg: Theme.dark ? #263447 : #e7eef9;
+    out property <color> merge-marker-bg: Theme.dark ? #5e2a2f : #f8d0d4;
+    out property <color> merge-filler-bg: Theme.dark ? #202226 : #e9ebef;
+    out property <color> merge-manual-badge-bg: Theme.dark ? #7a4a12 : #ffd9a0;
+    out property <color> merge-manual-badge-fg: Theme.dark ? #ffe3b8 : #5c3500;
+
+    // log ref badges; kind: 0 HEAD, 1 local branch, 2 remote branch, 3 tag, 4 other
+    pure public function badge-bg(kind: int) -> color {
+        return kind == 0 ? (Theme.dark ? #5a3a14 : #fde6c8)
+            : kind == 1 ? (Theme.dark ? #1f4a2e : #d4f0dc)
+            : kind == 2 ? (Theme.dark ? #1f3a5e : #d6e6fa)
+            : kind == 3 ? (Theme.dark ? #5a4d14 : #fbf0b8)
+            : (Theme.dark ? #3d3d44 : #e4e4e8);
+    }
+    pure public function badge-fg(kind: int) -> color {
+        return kind == 0 ? (Theme.dark ? #ffc27a : #8f4700)
+            : kind == 1 ? (Theme.dark ? #7fdc9c : #1a6a35)
+            : kind == 2 ? (Theme.dark ? #8cbcff : #1a4f94)
+            : kind == 3 ? (Theme.dark ? #f0d86a : #7a6400)
+            : Theme.text-muted;
+    }
+
+    /// Colour for a `FileRow.status` code (0 none, 1 M, 2 A, 3 D, 4 R, 5 ?, 6 U, 7 ignored).
+    pure public function status-color(code: int) -> color {
+        return code == 1 ? st-modified
+            : code == 2 ? st-added
+            : code == 3 ? st-deleted
+            : code == 4 ? st-renamed
+            : code == 5 ? st-untracked
+            : code == 6 ? st-conflicted
+            : Theme.text-muted;
+    }
+}

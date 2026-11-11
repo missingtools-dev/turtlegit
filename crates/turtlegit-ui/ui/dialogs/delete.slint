@@ -1,0 +1,86 @@
+// Delete confirmation (trash by default, permanent via checkbox / Shift+F8) and
+// the follow-up when the trash is not available for some items.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpCheckBox, DialogScope } from "fileop_parts.slint";
+
+export component DeleteDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> caption: "Delete";
+    in property <string> heading;
+    /// One name per line (already shortened).
+    in property <string> names;
+    /// Extra explanation (e.g. why the trash failed).
+    in property <string> note;
+    in property <bool> show-checkbox: true;
+    in-out property <bool> permanent: false;
+    in property <string> ok-label: root.permanent ? "Delete permanently" : "Move to trash";
+    callback accepted(bool);
+    callback cancelled();
+
+    title: root.caption;
+    background: Theme.bg;
+    preferred-width: 480px;
+    min-height: root.note != "" ? 250px : 190px;
+    always-on-top: true;
+
+    DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { root.accepted(root.permanent); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            Text {
+                text: root.heading;
+                font-size: Theme.font-size;
+                font-weight: 600;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                font-size: Theme.font-size-small;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                min-height: 40px;
+                Text {
+                    x: Theme.pad;
+                    y: Theme.pad;
+                    width: parent.width - 2 * Theme.pad;
+                    height: parent.height - 2 * Theme.pad;
+                    text: root.names;
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                    overflow: elide;
+                    vertical-alignment: top;
+                }
+            }
+            if root.show-checkbox: OpCheckBox {
+                text: "Delete permanently (cannot be undone)";
+                checked <=> root.permanent;
+            }
+            if root.show-checkbox && root.permanent: Text {
+                text: "The items will be removed for good and cannot be restored.";
+                font-size: Theme.font-size-small;
+                color: Theme.marked-text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                OpButton {
+                    init => { self.focus-button(); }
+                    text: root.ok-label;
+                    primary: true;
+                    danger: root.permanent || !root.show-checkbox;
+                    clicked => { root.accepted(root.permanent); }
+                }
+            }
+        }
+    }
+}

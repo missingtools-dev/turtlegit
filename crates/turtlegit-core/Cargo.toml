@@ -1,0 +1,25 @@
+[package]
+name = "turtlegit-core"
+description = "TurtleGIT core: git CLI wrapper, filesystem operations, parsing. No UI code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+crc32fast = "1.5.0"
+directories = "6.0.0"
+x11rb = "0.13.1"
+md-5 = "0.10.6"
+rustix = { version = "1.1", features = ["fs", "process"] }
+sha1 = "0.10.6"
+sha2 = "0.10.9"
+similar = { version = "2.7.0", features = ["unicode"] }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+toml = "1.2.0"
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

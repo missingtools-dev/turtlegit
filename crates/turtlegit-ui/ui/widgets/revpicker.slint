@@ -1,0 +1,61 @@
+// RevisionPicker: the shared "which revision?" control of the git dialogs.
+//   1. choose a branch / remote branch / tag from the drop-down list (RefPicker),
+//   2. type or paste a commit id (full or abbreviated, HEAD~2, ...),
+//   3. "Find commit..." opens the commit search dialog (features/git_commit_search.rs).
+// Under the field a line shows what the text resolves to (short id + subject, or the error).
+// Host wiring: src/features/git_commit_search.rs `RevLive` fills `info` / `info-kind`;
+// `find-clicked` calls `git_commit_search::open`.
+//
+// Properties: text (in-out), rows, placeholder, info, info-kind (0 none, 1 ok, 2 error, 3 busy)
+// Callbacks: edited(string), chosen(int), accepted(string), find-clicked()
+// Functions: focus-input()
+import { Theme } from "theme.slint";
+import { GitTheme } from "gittheme.slint";
+import { RefPicker, RefRow } from "refpicker.slint";
+import { OpButton } from "../dialogs/fileop_parts.slint";
+
+export component RevisionPicker inherits VerticalLayout {
+    in-out property <string> text;
+    in property <[RefRow]> rows;
+    in property <string> placeholder: "Branch, tag or commit id";
+    in property <string> info;
+    in property <int> info-kind: 0;
+    /// Bump to move the keyboard cursor into the field (an `if`-scoped picker has no usable id).
+    in property <int> focus-tick: 0;
+    changed focus-tick => { picker.focus-input(); }
+    callback edited(string);
+    callback chosen(int);
+    callback accepted(string);
+    callback find-clicked();
+    public function focus-input() {
+        picker.focus-input();
+    }
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 6px;
+        picker := RefPicker {
+            text <=> root.text;
+            rows: root.rows;
+            placeholder: root.placeholder;
+            horizontal-stretch: 1;
+            edited(t) => { root.edited(t); }
+            chosen(r) => { root.chosen(r); }
+            accepted(t) => { root.accepted(t); }
+        }
+        OpButton {
+            text: "Find commit...";
+            clicked => { root.find-clicked(); }
+        }
+    }
+    Text {
+        visible: root.info != "";
+        height: root.info != "" ? self.preferred-height : 0px;
+        text: root.info;
+        font-size: Theme.font-size-small;
+        color: root.info-kind == 2 ? Theme.marked-text
+            : root.info-kind == 1 ? GitTheme.success
+            : Theme.text-muted;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+}

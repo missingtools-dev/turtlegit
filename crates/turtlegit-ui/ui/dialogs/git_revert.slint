@@ -1,0 +1,268 @@
+// Revert / Reset dialog family (features/git_revert.rs, `git.revert`). One window, three tabs:
+//   mode 0  Revert files   discard local changes of the selected files (FileList)
+//   mode 1  Reset branch   `git reset --soft|--mixed|--hard <revision>`
+//   mode 2  Revert commit  `git revert [--no-commit] <revision>`
+//
+// Properties (in): repo-text, branch-text, hint (one line under the tab content), error, busy,
+//   files / file-cursor / file-counts, ref-rows-a / ref-rows-b (RefPicker rows of the reset and
+//   revert-commit tabs), reset-desc (explains the chosen reset mode), run-label (text of the
+//   action button), confirm-* (ConfirmOverlay; confirm-require is the text to type, or "").
+// In-out: mode, include-untracked, reset-mode (0 soft, 1 mixed, 2 hard), ref-text-a/-b,
+//   no-commit, mainline.
+// Callbacks: run(), cancel(), mode-selected(int), include-untracked-toggled(bool),
+//   reset-mode-selected(int), file-*, ref-a-edited/-chosen, ref-b-edited/-chosen,
+//   confirm-accepted(), confirm-cancelled().
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { FileList, FileRow } from "../widgets/filelist.slint";
+import { RefRow } from "../widgets/refpicker.slint";
+import { RevisionPicker } from "../widgets/revpicker.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+import { OpButton, OpCheckBox, DialogScope, TabStop } from "fileop_parts.slint";
+
+component SegButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> danger: false;
+    callback clicked();
+    height: 26px;
+    min-width: label.preferred-width + 24px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.selected ? (root.danger ? GitTheme.failure : Theme.accent) : Theme.border;
+    background: root.selected ? Theme.cursor-bg : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    label := Text {
+        text: root.text;
+        font-size: Theme.font-size;
+        font-weight: root.selected ? 700 : 400;
+        color: root.danger && root.selected ? GitTheme.failure : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TabStop { activated => { root.clicked(); } }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component GitRevertDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> repo-text;
+    in property <string> branch-text;
+    in property <string> hint;
+    in property <string> error;
+    in property <bool> busy: false;
+    in property <[FileRow]> files;
+    in property <int> file-cursor: -1;
+    in property <string> file-counts;
+    in property <[RefRow]> ref-rows-a;
+    in property <[RefRow]> ref-rows-b;
+    in property <string> rev-info-a;
+    in property <int> rev-info-kind-a;
+    in property <string> rev-info-b;
+    in property <int> rev-info-kind-b;
+    in property <string> reset-desc;
+    in property <string> run-label: "Run";
+    in property <bool> confirm-visible: false;
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    in property <string> confirm-ok: "OK";
+    in property <string> confirm-require;
+    in-out property <int> mode: 0;
+    in-out property <bool> include-untracked: false;
+    in-out property <int> reset-mode: 1;
+    in-out property <string> ref-text-a;
+    in-out property <string> ref-text-b;
+    in-out property <bool> no-commit: false;
+    in-out property <bool> mainline: false;
+
+    callback run();
+    callback cancel();
+    callback mode-selected(int);
+    callback include-untracked-toggled(bool);
+    callback reset-mode-selected(int);
+    callback file-toggled(int);
+    callback file-preset(int);
+    callback file-filter(string);
+    callback file-click(int);
+    callback file-open(int);
+    callback file-move(int);
+    callback ref-a-edited(string);
+    callback ref-a-chosen(int);
+    callback ref-b-edited(string);
+    callback ref-b-chosen(int);
+    callback find-a-clicked();
+    callback find-b-clicked();
+    callback confirm-accepted();
+    callback confirm-cancelled();
+
+    title: (root.mode == 0 ? "Revert files - " : root.mode == 1 ? "Reset branch - " : "Revert a commit - ") + root.repo-text;
+    preferred-width: 720px;
+    preferred-height: 560px;
+    min-width: 520px;
+    min-height: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        init => { self.focus(); }
+        cancel => { if !root.confirm-visible { root.cancel(); } }
+        confirm => { root.run(); }
+        confirm-enabled: !root.busy && !root.confirm-visible;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "Repository:"; color: Theme.text-muted; vertical-alignment: center; }
+                Text {
+                    text: root.repo-text;
+                    color: Theme.text;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text { text: "Branch:"; color: Theme.text-muted; vertical-alignment: center; }
+                Text { text: root.branch-text; color: Theme.accent; font-weight: 600; vertical-alignment: center; }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                SegButton { text: "Revert files"; selected: root.mode == 0; clicked => { root.mode-selected(0); } }
+                SegButton { text: "Reset branch to..."; selected: root.mode == 1; clicked => { root.mode-selected(1); } }
+                SegButton { text: "Revert a commit..."; selected: root.mode == 2; clicked => { root.mode-selected(2); } }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // ---- mode 0: revert files
+            if root.mode == 0: VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Text {
+                    text: "Checked files lose their local changes (staged and unstaged) and are restored from HEAD. This cannot be undone.";
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                FileList {
+                    vertical-stretch: 1;
+                    min-height: 120px;
+                    rows: root.files;
+                    cursor: root.file-cursor;
+                    counts-text: root.file-counts;
+                    empty-text: "No changes to revert";
+                    toggled(r) => { root.file-toggled(r); }
+                    preset(p) => { root.file-preset(p); }
+                    filter-edited(t) => { root.file-filter(t); }
+                    row-clicked(r) => { root.file-click(r); }
+                    row-double-clicked(r) => { root.file-open(r); }
+                    move-cursor(d) => { root.file-move(d); }
+                    activate-cursor() => { root.file-open(root.file-cursor); }
+                }
+                OpCheckBox {
+                    text: "Also delete untracked files (unversioned files are removed from disk)";
+                    checked <=> root.include-untracked;
+                    toggled => { root.include-untracked-toggled(self.checked); }
+                }
+            }
+
+            // ---- mode 1: reset branch
+            if root.mode == 1: VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Text {
+                    text: "Move the current branch (" + root.branch-text + ") to another revision:";
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                RevisionPicker {
+                    text <=> root.ref-text-a;
+                    rows: root.ref-rows-a;
+                    placeholder: "Branch, tag or commit, e.g. HEAD~1";
+                    info: root.rev-info-a;
+                    info-kind: root.rev-info-kind-a;
+                    edited(t) => { root.ref-a-edited(t); }
+                    chosen(r) => { root.ref-a-chosen(r); }
+                    find-clicked => { root.find-a-clicked(); }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    SegButton { text: "Soft"; selected: root.reset-mode == 0; clicked => { root.reset-mode-selected(0); } }
+                    SegButton { text: "Mixed"; selected: root.reset-mode == 1; clicked => { root.reset-mode-selected(1); } }
+                    SegButton { text: "Hard"; selected: root.reset-mode == 2; danger: true; clicked => { root.reset-mode-selected(2); } }
+                }
+                Text {
+                    text: root.reset-desc;
+                    color: root.reset-mode == 2 ? GitTheme.failure : Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            // ---- mode 2: revert commit
+            if root.mode == 2: VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Text {
+                    text: "Create a new commit that undoes the changes of this commit:";
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                RevisionPicker {
+                    text <=> root.ref-text-b;
+                    rows: root.ref-rows-b;
+                    placeholder: "Commit to revert, e.g. a1b2c3d or HEAD~2";
+                    info: root.rev-info-b;
+                    info-kind: root.rev-info-kind-b;
+                    edited(t) => { root.ref-b-edited(t); }
+                    chosen(r) => { root.ref-b-chosen(r); }
+                    find-clicked => { root.find-b-clicked(); }
+                }
+                OpCheckBox {
+                    text: "Do not commit (only apply the reverse changes to the working copy and index)";
+                    checked <=> root.no-commit;
+                }
+                OpCheckBox {
+                    text: "The commit is a merge: revert relative to its first parent (-m 1)";
+                    checked <=> root.mainline;
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            if root.hint != "": Text {
+                text: root.hint;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            if root.error != "": Text {
+                text: root.error;
+                color: GitTheme.failure;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancel(); } }
+                OpButton {
+                    text: root.run-label;
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.run(); }
+                }
+            }
+        }
+    }
+
+    if root.confirm-visible: ConfirmOverlay {
+        width: root.width;
+        height: root.height;
+        title: root.confirm-title;
+        text: root.confirm-text;
+        ok-label: root.confirm-ok;
+        require-text: root.confirm-require;
+        accepted => { root.confirm-accepted(); }
+        cancelled => { root.confirm-cancelled(); }
+    }
+}

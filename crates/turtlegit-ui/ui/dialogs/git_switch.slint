@@ -1,0 +1,243 @@
+// Switch / Checkout dialog (TortoiseGit style). Driven by src/features/git_switch.rs.
+// Phase 0: choose the target (RefPicker), optional new branch, force. Phase 1: local changes
+// would be overwritten: list them and offer Cancel / Stash and switch / Force.
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { RefRow } from "../widgets/refpicker.slint";
+import { RevisionPicker } from "../widgets/revpicker.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+import { ListView } from "std-widgets.slint";
+
+component Warn inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: GitTheme.log-warning;
+    background: Theme.surface-alt;
+    border-width: 1px;
+    border-color: root.tint;
+    border-radius: Theme.radius;
+    HorizontalLayout {
+        padding: 6px;
+        Text {
+            text: root.text;
+            font-size: Theme.font-size-small;
+            color: root.tint;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SwitchDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> current-text;
+    in-out property <string> ref-text;
+    in property <[RefRow]> ref-rows;
+    in property <string> rev-info;
+    in property <int> rev-info-kind;
+    in property <string> target-info;
+    in property <bool> target-warn;
+    in-out property <bool> create-new;
+    in-out property <string> new-name;
+    in-out property <bool> track: true;
+    in property <bool> track-enabled: true;
+    in-out property <bool> force;
+    in-out property <bool> reapply: false;
+    in property <string> error;
+    in property <string> dirty-note;
+    in property <int> phase: 0;
+    in property <[string]> conflicts;
+    in property <bool> busy;
+    changed new-name => { root.new-name-edited(root.new-name); }
+    callback options-changed();
+    changed create-new => { root.options-changed(); }
+    callback ref-edited(string);
+    callback ref-chosen(int);
+    callback find-clicked();
+    property <int> focus-tick: 0;
+    /// Put the keyboard cursor back into the revision field (after the search dialog).
+    public function focus-picker() {
+        root.focus-tick += 1;
+    }
+    callback new-name-edited(string);
+    callback accepted();
+    callback cancelled();
+    callback back();
+    callback stash-switch();
+    callback force-switch();
+
+    title: "Switch/Checkout";
+    background: Theme.bg;
+    preferred-width: 560px;
+    preferred-height: root.phase == 0 ? 440px : 400px;
+    min-width: 460px;
+    min-height: 380px;
+    always-on-top: true;
+
+    fs := DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { if root.phase == 0 { root.accepted(); } else { root.stash-switch(); } }
+        confirm-enabled: !root.busy;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            Text {
+                text: "Current: " + root.current-text;
+                font-size: Theme.font-size;
+                color: Theme.text-muted;
+            }
+
+            if root.phase == 0: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.create-new ? "Create the new branch from (branch, tag or revision):"
+                        : "Switch to (branch, tag or revision):";
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                }
+                RevisionPicker {
+                    focus-tick: root.focus-tick;
+                    init => { self.focus-input(); }
+                    text <=> root.ref-text;
+                    rows: root.ref-rows;
+                    info: root.rev-info;
+                    info-kind: root.rev-info-kind;
+                    edited(t) => { root.ref-edited(t); }
+                    chosen(r) => { root.ref-chosen(r); }
+                    find-clicked => { root.find-clicked(); }
+                    accepted(t) => { root.accepted(); }
+                }
+                if root.target-info != "": Warn {
+                    text: root.target-info;
+                    tint: root.target-warn ? GitTheme.log-warning : Theme.text-muted;
+                }
+
+                OpCheckBox {
+                    text: "Create new branch";
+                    checked <=> root.create-new;
+                }
+                if root.create-new: VerticalLayout {
+                    spacing: 6px;
+                    padding-left: 24px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Name:";
+                            font-size: Theme.font-size;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        OpTextField {
+                            text <=> root.new-name;
+                            invalid: root.error != "";
+                            accepted(t) => { root.accepted(); }
+                        }
+                    }
+                    if root.track-enabled: OpCheckBox {
+                        text: "Track the start branch (set upstream)";
+                        checked <=> root.track;
+                    }
+                    if !root.track-enabled: Text {
+                        text: "Tracking is only available when the start is a branch.";
+                        font-size: Theme.font-size-small;
+                        color: Theme.text-muted;
+                    }
+                }
+
+                OpCheckBox {
+                    text: "Force (discard local changes)";
+                    checked <=> root.force;
+                }
+                if root.force: Warn {
+                    text: "All uncommitted changes to tracked files will be lost.";
+                    tint: GitTheme.failure;
+                }
+                if root.dirty-note != "": Text {
+                    text: root.dirty-note;
+                    font-size: Theme.font-size-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            if root.phase == 1: VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Warn {
+                    text: "Local changes would be overwritten by the switch. Choose how to continue.";
+                }
+                Text {
+                    text: "Conflicting files (" + root.conflicts.length + "):";
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 80px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    ListView {
+                        for f in root.conflicts: Rectangle {
+                            height: Theme.row-height;
+                            Text {
+                                x: Theme.pad;
+                                width: parent.width - 2 * Theme.pad;
+                                text: f;
+                                font-size: Theme.font-size;
+                                color: GitTheme.st-conflicted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                OpCheckBox {
+                    text: "Re-apply the stashed changes afterwards (may conflict)";
+                    checked <=> root.reapply;
+                }
+                Text {
+                    text: "Stash and switch keeps your changes in the stash (untracked files included). Force discards them.";
+                    font-size: Theme.font-size-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            Text {
+                text: root.error;
+                visible: root.error != "";
+                font-size: Theme.font-size-small;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                if root.phase == 0: OpButton {
+                    text: root.busy ? "Checking..." : "Switch";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.accepted(); }
+                }
+                if root.phase == 1: OpButton { text: "Back"; clicked => { root.back(); } }
+                if root.phase == 1: OpButton {
+                    init => { self.focus-button(); }
+                    text: "Stash and switch";
+                    primary: true;
+                    clicked => { root.stash-switch(); }
+                }
+                if root.phase == 1: OpButton {
+                    text: "Force (discard)";
+                    primary: true;
+                    danger: true;
+                    clicked => { root.force-switch(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "turtlegit-ui"
+description = "TurtleGIT desktop application (Slint UI layer)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "turtlegit"
+path = "src/main.rs"
+
+[dependencies]
+slint.workspace = true
+tracing = "0.1.44"
+turtlegit-core.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[dev-dependencies]
+tracing-subscriber = "0.3.23"

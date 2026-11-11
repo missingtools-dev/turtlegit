@@ -1,0 +1,76 @@
+// Result box of fetch / pull / push (src/features/git_net.rs). Shown only when there is
+// something to tell or do: a ref summary, conflicts (with "Abort"), a rejected push.
+import { TextEdit } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, DialogScope } from "fileop_parts.slint";
+
+export component GitNetResultDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    /// Short headline.
+    in property <string> heading;
+    /// 0 information, 1 needs attention, 2 failure.
+    in property <int> level: 0;
+    /// Explanation / what to do next.
+    in property <string> message;
+    /// Monospace list (refs, conflicted files).
+    in property <string> details;
+    /// Text of the abort button; empty hides it.
+    in property <string> abort-text;
+    callback abort();
+    callback dismiss();
+
+    title: "Result";
+    // The progress window of the run that produced this result may still be open; the
+    // explanation must not hide behind it.
+    always-on-top: true;
+    preferred-width: 560px;
+    preferred-height: 360px;
+    min-width: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        cancel => { root.dismiss(); }
+        confirm => { root.dismiss(); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            Text {
+                text: root.heading;
+                font-size: 15px;
+                font-weight: 700;
+                wrap: word-wrap;
+                color: root.level == 0 ? GitTheme.success
+                    : root.level == 1 ? GitTheme.log-warning : GitTheme.failure;
+            }
+            if root.message != "": Text {
+                text: root.message;
+                wrap: word-wrap;
+                color: Theme.text;
+            }
+            if root.details != "": TextEdit {
+                text: root.details;
+                read-only: true;
+                font-size: Theme.font-size-small;
+                vertical-stretch: 1;
+                min-height: 80px;
+            }
+            if root.details == "": Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if root.abort-text != "": OpButton {
+                    text: root.abort-text;
+                    clicked => { root.abort(); }
+                }
+                OpButton {
+                    init => { self.focus-button(); }
+                    text: "Close";
+                    primary: true;
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+    }
+}

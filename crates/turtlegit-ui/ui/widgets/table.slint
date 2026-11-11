@@ -1,0 +1,571 @@
+// Generic, dumb, virtualized table (step 0.4a).
+//
+// The widget owns NO selection or sort logic. The host (pane assembly, step 1.1)
+// feeds it rows and flags computed from `turtlegit_core::selection::Selection`
+// and reacts to the callbacks below. It only keeps purely visual state: column
+// widths (drag the header border), the inline rename editor and the scroll
+// position. Rows are virtualised (ListView), so 10k+ rows stay smooth.
+//
+// ## Public API
+//
+// Data (in):
+//   columns        [TableColumn]  title / width / alignment per column. `width`
+//                                 is changed by the user (drag on header border);
+//                                 listen to `column-resized` to persist it. A
+//                                 trailing filler takes the remaining width.
+//   rows           [TableRow]     `cells` (one string per column, missing = ""),
+//                                 flags `cursor`, `marked`, `selected`,
+//                                 `icon-kind` (0 none, 1 file, 2 folder, 3 link, 4 other) and `status`
+//                                 (git overlay, codes: see GitTheme.status-color).
+//   active         bool           pane look: accent border when true.
+//   sort-column    int            column showing the sort arrow, -1 = none.
+//   sort-ascending bool
+//
+// Data (out):
+//   page-size      int            visible rows, for PgUp/PgDn in the host.
+//   has-focus      bool
+//
+// Callbacks (all indices are row indices into `rows`; -1 = none):
+//   row-clicked(row, ctrl, shift)           left button press on a row
+//   row-double-clicked(row)                 double click (usually "open")
+//   context-requested(row, x, y)            right click; row == -1 on the empty
+//                                           area; x/y relative to the table
+//   sort-requested(column)                  header click (host flips direction)
+//   column-resized(column, width)           after a header border drag
+//   key-intent(TableKey, ctrl, shift)       keyboard navigation/selection intents
+//   key-unhandled(KeyEvent) -> bool         every other key (F-keys, letters...);
+//                                           return true to consume it
+//   edit-accepted(row, text) / edit-cancelled(row)   inline editor result
+//   focus-requested()                       the table was clicked (host makes
+//                                           this pane active)
+//
+// Functions: begin-edit(row, text, select-end), cancel-edit(), reveal(row),
+// focus-table().
+//
+// begin-edit opens the inline editor in the first cell of `row` with the given
+// initial text; `select-end` limits the initial selection (e.g. the file name
+// without its extension), -1 selects everything. The widget owns the editor
+// state and closes it before emitting edit-accepted/edit-cancelled (also on
+// focus loss and Escape). Do not re-order rows while editing.
+//
+// Usage:
+//   import { Table, TableColumn, TableRow, TableKey } from "widgets/table.slint";
+//   Table {
+//       columns: [{ title: "Name", width: 260px, align: ColumnAlign.left },
+//                 { title: "Size", width: 80px, align: ColumnAlign.right }];
+//       rows: root.left-rows;
+//       active: root.active-pane == 0;
+//       row-clicked(i, ctrl, shift) => { root.clicked(i, ctrl, shift); }
+//       key-intent(k, ctrl, shift) => { root.key(k, ctrl, shift); }
+//   }
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { GitTheme } from "gittheme.slint";
+
+export enum ColumnAlign { left, center, right }
+
+export struct TableColumn {
+    title: string,
+    width: length,
+    align: ColumnAlign,
+    sortable: bool,
+}
+
+export struct TableRow {
+    cells: [string],
+    cursor: bool,
+    marked: bool,
+    selected: bool,
+    icon-kind: int,
+    /// Picture from the desktop icon theme for this file type (when `has-icon`).
+    icon: image,
+    has-icon: bool,
+    status: int,
+}
+
+// TableRow.icon-kind (icon in front of the first cell): 0 none, 1 file,
+// 2 folder, 3 symlink, 4 other. TableRow.status (git overlay: dot on the icon and
+// coloured first-column text, colours from GitTheme.status-color):
+// 0 none, 1 modified, 2 added, 3 deleted, 4 renamed, 5 untracked, 6 conflicted,
+// 7 ignored (dimmed text, no dot).
+
+export enum TableKey {
+    up, down, page-up, page-down, home, end,
+    toggle-mark,         // Space
+    toggle-mark-advance, // Insert
+    enter, backspace, delete, rename /* F2 */, escape, tab,
+    select-all,          // Ctrl+A
+    deselect-all,        // Ctrl+D
+    invert,              // numpad *
+    select-pattern,      // +
+    deselect-pattern,    // -
+}
+
+component HeaderCell inherits Rectangle {
+    in property <TableColumn> info;
+    in property <bool> sorted;
+    in property <bool> ascending;
+    /// The Name column absorbs a shortage of width (shrinks down to 80px).
+    in property <bool> shrinkable: false;
+    callback clicked();
+    callback resize-by(length);
+    background: head-ta.has-hover && info.sortable ? Theme.border : transparent;
+    preferred-width: info.width;
+    max-width: info.width;
+    min-width: root.shrinkable ? Math.min(80px, info.width) : info.width;
+    clip: true;
+
+    head-ta := TouchArea {
+        enabled: info.sortable;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        x: Theme.pad;
+        width: parent.width - 2 * Theme.pad - (root.sorted ? 14px : 0px);
+        height: parent.height;
+        text: info.title;
+        font-size: Theme.font-size;
+        font-weight: 600;
+        color: Theme.text;
+        horizontal-alignment: info.align == ColumnAlign.right ? TextHorizontalAlignment.right : info.align == ColumnAlign.center ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.sorted: Path {
+        x: parent.width - 16px;
+        y: (parent.height - 5px) / 2;
+        width: 8px;
+        height: 5px;
+        viewbox-width: 8;
+        viewbox-height: 5;
+        commands: root.ascending ? "M 0 5 L 4 0 L 8 5 Z" : "M 0 0 L 4 5 L 8 0 Z";
+        fill: Theme.text-muted;
+    }
+    // divider + resize handle
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border;
+    }
+    TouchArea {
+        x: parent.width - 6px;
+        width: 6px;
+        mouse-cursor: MouseCursor.col-resize;
+        moved => {
+            if (self.pressed) {
+                root.resize-by(self.mouse-x - self.pressed-x);
+            }
+        }
+    }
+}
+
+component RowIcon inherits Rectangle {
+    in property <int> kind;
+    in property <int> status;
+    in property <color> tint;
+    in property <image> picture;
+    in property <bool> has-picture;
+    width: 16px;
+    height: 16px;
+    if root.has-picture && root.kind != 2: Image {
+        source: root.picture;
+        width: 16px;
+        height: 16px;
+        image-fit: contain;
+    }
+    if root.kind == 2: Rectangle {
+        y: 3px;
+        height: 10px;
+        background: Theme.accent;
+        border-radius: 2px;
+    }
+    if root.kind == 2: Rectangle {
+        y: 1px;
+        width: 6px;
+        height: 4px;
+        background: Theme.accent;
+        border-radius: 1px;
+    }
+    if root.kind == 1 && !root.has-picture: Rectangle {
+        x: 2px;
+        width: 10px;
+        border-width: 1px;
+        border-color: root.tint;
+        border-radius: 1px;
+    }
+    if root.kind == 3 && !root.has-picture: Rectangle {
+        x: 2px;
+        width: 10px;
+        border-width: 1px;
+        border-color: Theme.accent;
+        border-radius: 5px;
+    }
+    if root.kind == 4 && !root.has-picture: Rectangle {
+        x: 2px;
+        y: 2px;
+        width: 10px;
+        height: 10px;
+        border-width: 1px;
+        border-color: root.tint;
+        transform-rotation: 45deg;
+    }
+    if root.status > 0 && root.status != 7: Rectangle {
+        x: parent.width - 7px;
+        y: parent.height - 7px;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        border-width: 1px;
+        border-color: Theme.surface;
+        background: GitTheme.status-color(root.status);
+    }
+}
+
+export component Table inherits Rectangle {
+    in-out property <[TableColumn]> columns;
+    in property <[TableRow]> rows;
+    in property <bool> active: false;
+    in property <int> sort-column: -1;
+    in property <bool> sort-ascending: true;
+    out property <int> page-size: max(1, floor(list.visible-height / Theme.row-height));
+    out property <bool> has-focus: fs.has-focus;
+
+    callback row-clicked(int, bool, bool);
+    callback row-double-clicked(int);
+    callback row-middle-clicked(int);
+    callback context-requested(int, length, length);
+    callback sort-requested(int);
+    callback column-resized(int, length);
+    callback key-intent(TableKey, bool, bool);
+    callback key-unhandled(KeyEvent) -> bool;
+    callback edit-accepted(int, string);
+    callback edit-cancelled(int);
+    callback focus-requested();
+    // Mouse drag and drop (host: panes.rs / panes/dnd.rs). `drag-token` is a placeholder payload
+    // (a drag must carry data); the host knows what is dragged from `row-drag-started`.
+    pure callback drag-token() -> data-transfer;
+    callback row-drag-started(int);
+    callback drag-ended();
+    /// What a drop here would do: 0 nothing (cursor "no drop"), 1 copy, 2 move.
+    pure callback drop-action(data-transfer) -> int;
+    callback dropped(data-transfer);
+    /// SHIFT is held during a drag (host-tracked): the label at the pointer reads Move, not Copy.
+    in property <bool> dnd-move: false;
+    property <length> hover-x;
+    property <length> hover-y;
+    property <bool> hover-ok: false;
+
+    property <int> edit-row: -1;
+    property <string> edit-text;
+    property <int> edit-end: -1;
+    property <bool> finishing: false;
+
+    public function focus-table() { fs.focus(); }
+    public function begin-edit(row: int, text: string, select-end: int) {
+        root.finishing = false;
+        root.edit-text = text;
+        root.edit-end = select-end;
+        root.edit-row = row;
+        root.reveal(row);
+    }
+    public function cancel-edit() {
+        root.edit-row = -1;
+        fs.focus();
+    }
+    function apply-reveal(row: int) {
+        if (row * Theme.row-height < -list.content-y) {
+            list.content-y = -(row * Theme.row-height);
+        } else if ((row + 1) * Theme.row-height > -list.content-y + list.visible-height) {
+            list.content-y = -((row + 1) * Theme.row-height - list.visible-height);
+        }
+    }
+    /// Scroll so that `row` is fully visible.
+    public function reveal(row: int) {
+        if (row < 0) { return; }
+        root.apply-reveal(row);
+        // The virtualised viewport settles its height one frame later after
+        // a long jump (End on 10k rows), so apply once more shortly after.
+        root.recheck-row = row;
+        recheck.running = true;
+    }
+    property <int> recheck-row: -1;
+    recheck := Timer {
+        interval: 40ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-reveal(root.recheck-row);
+        }
+    }
+
+    background: Theme.surface;
+    border-width: 2px;
+    border-color: root.active ? Theme.pane-active-border : Theme.pane-inactive-border;
+    clip: true;
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (root.edit-row >= 0) {
+                // The editor owns the keyboard; only Escape bubbles up from it.
+                if (e.text == Key.Escape) {
+                    root.finishing = true;
+                    root.edit-cancelled(root.edit-row);
+                    root.edit-row = -1;
+                    fs.focus();
+                    return accept;
+                }
+                return reject;
+            }
+            if (e.text == Key.UpArrow && !e.modifiers.alt) { root.key-intent(TableKey.up, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.DownArrow && !e.modifiers.alt) { root.key-intent(TableKey.down, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.PageUp) { root.key-intent(TableKey.page-up, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.PageDown) { root.key-intent(TableKey.page-down, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.Home) { root.key-intent(TableKey.home, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.End) { root.key-intent(TableKey.end, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.Return && !e.modifiers.alt) { root.key-intent(TableKey.enter, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.Backspace) { root.key-intent(TableKey.backspace, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.Delete) { root.key-intent(TableKey.delete, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.Insert) { root.key-intent(TableKey.toggle-mark-advance, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.F2) { root.key-intent(TableKey.rename, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == Key.Escape) { root.key-intent(TableKey.escape, e.modifiers.control, e.modifiers.shift); return accept; }
+            // Ctrl+Tab / Ctrl+Shift+Tab switch tabs (action registry), plain Tab swaps panes
+            if (e.text == Key.Tab && !e.modifiers.control) { root.key-intent(TableKey.tab, e.modifiers.control, e.modifiers.shift); return accept; }
+            if (e.text == " " && !e.modifiers.control) { root.key-intent(TableKey.toggle-mark, false, e.modifiers.shift); return accept; }
+            if (e.modifiers.control && (e.text == "a" || e.text == "A")) { root.key-intent(TableKey.select-all, true, e.modifiers.shift); return accept; }
+            if (e.modifiers.control && !e.modifiers.shift && e.text == "d") { root.key-intent(TableKey.deselect-all, true, e.modifiers.shift); return accept; }
+            if (!e.modifiers.control && !e.modifiers.alt) {
+                if (e.text == "*") { root.key-intent(TableKey.invert, false, false); return accept; }
+                if (e.text == "+") { root.key-intent(TableKey.select-pattern, false, false); return accept; }
+                if (e.text == "-") { root.key-intent(TableKey.deselect-pattern, false, false); return accept; }
+            }
+            if (root.key-unhandled(e)) { return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 2px;
+            // header
+            Rectangle {
+                height: Theme.header-height;
+                background: Theme.header-bg;
+                clip: true;
+                HorizontalLayout {
+                    alignment: start;
+                    width: list.visible-width;
+                    for col[k] in root.columns: HeaderCell {
+                        info: col;
+                        shrinkable: k == 0;
+                        sorted: root.sort-column == k;
+                        ascending: root.sort-ascending;
+                        clicked => { root.sort-requested(k); }
+                        resize-by(d) => {
+                            root.columns[k].width = max(24px, root.columns[k].width + d);
+                            root.column-resized(k, root.columns[k].width);
+                        }
+                    }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+            // body
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                list := ListView {
+                    content-width: self.visible-width;
+                    for row[i] in root.rows: Rectangle {
+                        height: Theme.row-height;
+                        // never wider than the viewport: no horizontal scrollbar
+                        // (it would cover the last row); extra columns are clipped
+                        width: list.visible-width;
+                        clip: true;
+                        property <bool> editing: i == root.edit-row;
+                        property <color> fg: row.selected ? Theme.selection-text
+                            : row.marked ? Theme.marked-text : Theme.text;
+                        background: row.selected ? Theme.selection-bg
+                            : (row.cursor && root.active) ? Theme.cursor-bg
+                            : row.marked ? Theme.marked-bg
+                            : mod(i, 2) == 0 ? Theme.surface : Theme.surface-alt;
+                        // cursor outline: only in the active pane (inactive pane shows none,
+                        // as in Total Commander)
+                        Rectangle {
+                            visible: row.cursor && root.active;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            for col[k] in root.columns: Rectangle {
+                                // Name (k == 0) shrinks first when the pane is narrow
+                                preferred-width: col.width;
+                                max-width: col.width;
+                                min-width: k == 0 ? Math.min(80px, col.width) : col.width;
+                                clip: true;
+                                if k == 0: RowIcon {
+                                    x: Theme.pad;
+                                    y: (parent.height - self.height) / 2;
+                                    kind: row.icon-kind;
+                                    picture: row.icon;
+                                    has-picture: row.has-icon;
+                                    status: row.status;
+                                    tint: row.selected ? Theme.selection-text : Theme.text-muted;
+                                }
+                                if !(k == 0 && editing): Text {
+                                    x: Theme.pad + (k == 0 ? 20px : 0px);
+                                    width: parent.width - 2 * Theme.pad - (k == 0 ? 20px : 0px);
+                                    height: parent.height;
+                                    text: row.cells.length > k ? row.cells[k] : "";
+                                    font-size: Theme.font-size;
+                                    color: (k == 0 && !row.selected && !row.marked && row.status > 0) ? GitTheme.status-color(row.status) : fg;
+                                    horizontal-alignment: col.align == ColumnAlign.right ? TextHorizontalAlignment.right : col.align == ColumnAlign.center ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                        // The inline editor spans the whole row (all columns) so long names stay
+                        // visible; the TextInput scrolls to keep the cursor in view.
+                        if editing: Rectangle {
+                            x: Theme.pad + 18px;
+                            width: parent.width - Theme.pad - 18px - 2px;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                            fl := Flickable {
+                                x: 3px;
+                                width: parent.width - 6px;
+                                height: parent.height;
+                                interactive: false;
+                                viewport-width: max(self.width, ti.preferred-width + 6px);
+                                ti := TextInput {
+                                    x: 0;
+                                    width: max(fl.width, self.preferred-width + 6px);
+                                    height: fl.height;
+                                    font-size: Theme.font-size;
+                                    color: Theme.text;
+                                    selection-background-color: Theme.selection-bg;
+                                    selection-foreground-color: Theme.selection-text;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    // keep the cursor inside the visible part of a long name
+                                    cursor-position-changed(pos) => {
+                                        if (pos.x + fl.viewport-x < 0px) {
+                                            fl.viewport-x = -pos.x;
+                                        } else if (pos.x + fl.viewport-x > fl.width - 6px) {
+                                            fl.viewport-x = -(pos.x - fl.width + 6px);
+                                        }
+                                    }
+                                    init => {
+                                        self.text = root.edit-text;
+                                        self.focus();
+                                        self.set-selection-offsets(0, root.edit-end >= 0 ? root.edit-end : self.text.character-count);
+                                    }
+                                    accepted => {
+                                        root.finishing = true;
+                                        root.edit-row = -1;
+                                        root.edit-accepted(i, self.text);
+                                        fs.focus();
+                                    }
+                                    changed has-focus => {
+                                        if (!self.has-focus && !root.finishing && root.edit-row == i) {
+                                            root.edit-row = -1;
+                                            root.edit-cancelled(i);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // A press that moves past the drag threshold starts a drag; a plain
+                        // click, double click, right and middle click reach the TouchArea as before.
+                        DragArea {
+                            enabled: !editing;
+                            allow-copy: true;
+                            allow-move: true;
+                            data: root.drag-token();
+                            changed dragging => {
+                                if (self.dragging) { root.row-drag-started(i); }
+                            }
+                            drag-finished(a) => { root.drag-ended(); }
+                            TouchArea {
+                                enabled: !editing;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) {
+                                        fs.focus();
+                                        root.focus-requested();
+                                        if (e.button == PointerEventButton.left) {
+                                            root.row-clicked(i, e.modifiers.control, e.modifiers.shift);
+                                        } else if (e.button == PointerEventButton.right) {
+                                            root.context-requested(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                                        } else if (e.button == PointerEventButton.middle) {
+                                            root.row-middle-clicked(i);
+                                        }
+                                    }
+                                }
+                                double-clicked => { root.row-double-clicked(i); }
+                            }
+                        }
+                    }
+                }
+                // empty area below the last row (right-click / focus); the ListView
+                // swallows pointer events, so this sits on top of that region only
+                TouchArea {
+                    y: min(max(root.rows.length * Theme.row-height + list.content-y, 0px), parent.height);
+                    height: parent.height - self.y;
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down) {
+                            fs.focus();
+                            root.focus-requested();
+                            if (e.button == PointerEventButton.right) {
+                                root.context-requested(-1, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The whole pane accepts drops (the pane's folder is the target); other pointer events pass through.
+    drop := DropArea {
+        can-drop(e) => {
+            root.hover-x = e.position.x;
+            root.hover-y = e.position.y;
+            root.hover-ok = root.drop-action(e.data) != 0;
+            if (root.drop-action(e.data) == 2) { return DragAction.move; }
+            if (root.drop-action(e.data) == 1) { return DragAction.copy; }
+            return DragAction.none;
+        }
+        dropped(e) => {
+            root.dropped(e.data);
+            // the source keeps its files (the transfer dialog does the work)
+            return DragAction.copy;
+        }
+    }
+    if drop.has-drag: Rectangle {
+        border-width: 3px;
+        border-color: Theme.accent;
+        background: transparent;
+    }
+    // The system cursor only shows a plus badge for copy and nothing for move, and it is not
+    // redrawn when SHIFT changes without the mouse moving: our own label next to the pointer
+    // says what a drop does, and follows SHIFT at once.
+    if drop.has-drag && root.hover-ok: Rectangle {
+        x: min(root.hover-x + 18px, root.width - self.width - 4px);
+        y: min(root.hover-y + 18px, root.height - self.height - 4px);
+        width: badge-text.preferred-width + 16px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.dnd-move ? Theme.marked-text : Theme.accent;
+        badge-text := Text {
+            text: root.dnd-move ? "\u{2212}  Move" : "+  Copy";
+            color: white;
+            font-size: 12px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}

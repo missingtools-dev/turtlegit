@@ -1,0 +1,691 @@
+// Log window (features/git_log.rs, action `git.log`): filter bar, virtualized commit list that
+// is loaded page by page, commit detail with the changed files, and a row of commit actions.
+//
+// Properties (in): heading, rows ([CommitRow], appended page by page), cursor, status,
+//   filter-error, ref-rows (RefPicker), has-scope / scope-text / single-file (path-limited log),
+//   sel-count, can-compare, busy (a prompt or git run is open), loading,
+//   detail: d-hash, d-author, d-committer, d-dates, d-parents ([ParentLink]), d-refs ([RefBadge]),
+//   d-message, d-has; files ([ChangeRow]), files-cursor, files-summary, files-loading.
+// In-out: filter-text, filter-author, date-from, date-to, ref-text, all-branches, first-parent,
+//   show-merges, whole-project, follow, bottom-h (splitter), prompt-kind (0 none, 1 branch,
+//   2 tag, 3 reset), prompt-title, prompt-name, prompt-message, prompt-flag, prompt-mode,
+//   prompt-confirm, prompt-error.
+// Callbacks: apply-filter(), ref-edited(string), ref-chosen(int), find-clicked() (commit search fills the ref field), row-clicked(int, ctrl, shift),
+//   row-double-clicked(int), move-cursor(int, shift), load-more(), jump(string), file-click(int),
+//   file-open(int), act(int) (0 copy hash, 1 branch, 2 tag, 3 switch, 4 revert, 5 cherry-pick,
+//   6 reset, 7 compare), prompt-ok(), prompt-cancel(), close-clicked().
+// Function: copy-to-clipboard(string).
+import { CheckBox, ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { RefPicker, RefRow } from "../widgets/refpicker.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+import { OpButton, DialogScope, TabStop } from "fileop_parts.slint";
+
+export struct RefBadge {
+    text: string,
+    kind: int,
+}
+
+export struct CommitRow {
+    hash: string,
+    subject: string,
+    author: string,
+    date: string,
+    refs: [RefBadge],
+    selected: bool,
+    merge: bool,
+}
+
+export struct ChangeRow {
+    letter: string,
+    status: int,
+    path: string,
+    stats: string,
+}
+
+export struct ParentLink {
+    short: string,
+    hash: string,
+}
+
+global LogTheme {
+    pure public function badge-bg(kind: int) -> color { return GitTheme.badge-bg(kind); }
+    pure public function badge-fg(kind: int) -> color { return GitTheme.badge-fg(kind); }
+    out property <color> link: GitTheme.link;
+}
+
+component Badge inherits Rectangle {
+    in property <RefBadge> badge;
+    width: t.preferred-width + 14px;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 16px;
+        width: parent.width - 4px;
+        border-radius: 3px;
+        background: LogTheme.badge-bg(root.badge.kind);
+        t := Text {
+            text: root.badge.text;
+            font-size: 10px;
+            font-weight: root.badge.kind == 0 ? 700 : 400;
+            color: LogTheme.badge-fg(root.badge.kind);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled();
+    height: 26px;
+    width: label.preferred-width + 18px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.border;
+    background: root.on ? Theme.cursor-bg : ta.has-hover && root.enabled ? Theme.surface-alt : Theme.header-bg;
+    opacity: root.enabled ? 1 : 0.5;
+    label := Text {
+        text: root.text;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TabStop { enabled: root.enabled; activated => { root.toggled(); } }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component GitLogWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading: "Log";
+    in property <[CommitRow]> rows;
+    in property <int> cursor: -1;
+    in property <string> status;
+    in property <string> filter-error;
+    in property <bool> loading: false;
+    in property <[RefRow]> ref-rows;
+    in property <bool> has-scope: false;
+    in property <string> scope-text;
+    in property <bool> single-file: false;
+    in property <int> sel-count: 0;
+    in property <bool> can-compare: false;
+    in property <bool> busy: false;
+
+    in property <bool> d-has: false;
+    in property <string> d-hash;
+    in property <string> d-author;
+    in property <string> d-committer;
+    in property <string> d-dates;
+    in property <[ParentLink]> d-parents;
+    in property <[RefBadge]> d-refs;
+    in property <string> d-message;
+    in property <[ChangeRow]> files;
+    in property <int> files-cursor: -1;
+    in property <string> files-summary;
+    in property <bool> files-loading: false;
+
+    in-out property <string> filter-text;
+    in-out property <string> filter-author;
+    in-out property <string> date-from;
+    in-out property <string> date-to;
+    in-out property <string> ref-text;
+    in-out property <bool> all-branches: false;
+    in-out property <bool> first-parent: false;
+    in-out property <bool> show-merges: true;
+    in-out property <bool> whole-project: false;
+    in-out property <bool> follow: true;
+    in-out property <length> bottom-h: 250px;
+
+    in-out property <int> prompt-kind: 0;
+    in property <string> prompt-title;
+    in-out property <string> prompt-name;
+    in-out property <string> prompt-message;
+    in-out property <bool> prompt-flag: false;
+    in-out property <int> prompt-mode: 1;
+    in-out property <string> prompt-confirm;
+    in property <string> prompt-error;
+    // revert confirmation (ConfirmOverlay)
+    in property <bool> revert-visible: false;
+    in property <string> revert-title;
+    in property <string> revert-text;
+    in-out property <bool> revert-no-commit: false;
+    callback revert-accepted();
+    callback revert-cancelled();
+
+    callback apply-filter();
+    callback ref-edited(string);
+    callback ref-chosen(int);
+    callback find-clicked();
+    callback row-clicked(int, bool, bool);
+    callback row-double-clicked(int);
+    callback move-cursor(int, bool);
+    callback load-more();
+    callback jump(string);
+    callback file-click(int);
+    callback file-open(int);
+    callback act(int);
+    callback prompt-ok();
+    callback prompt-cancel();
+    callback close-clicked();
+
+    /// Rust hands the text over; copied through a hidden TextInput (no direct clipboard API).
+    public function copy-to-clipboard(text: string) {
+        clipper.text = text;
+        clipper.select-all();
+        clipper.copy();
+    }
+    clipper := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        enabled: false;
+    }
+
+    title: root.heading;
+    preferred-width: 1200px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    property <bool> near-end: -list.content-y + list.visible-height > list.content-height - 30 * Theme.row-height;
+    changed near-end => {
+        if root.near-end { root.load-more(); }
+    }
+    property <int> page-size: max(1, floor(list.visible-height / Theme.row-height) - 1);
+    property <bool> one: root.sel-count == 1;
+    property <bool> any: root.sel-count >= 1;
+
+    function reveal(row: int) {
+        if row < 0 { return; }
+        if row * Theme.row-height < -list.content-y {
+            list.content-y = -(row * Theme.row-height);
+        } else if (row + 1) * Theme.row-height > -list.content-y + list.visible-height {
+            list.content-y = -((row + 1) * Theme.row-height - list.visible-height);
+        }
+    }
+    changed cursor => { root.reveal(root.cursor); }
+
+    DialogScope {
+        // Initial focus on the commit list, so Esc and the arrow keys work without a click.
+        init => { fs.focus(); }
+        cancel => {
+            if root.revert-visible { root.revert-cancelled(); }
+            else if root.prompt-kind != 0 { root.prompt-cancel(); } else { root.close-clicked(); }
+        }
+        confirm => { if root.prompt-kind != 0 && !root.revert-visible { root.prompt-ok(); } }
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+
+            // ---- filter bar ----
+            HorizontalLayout {
+                spacing: 6px;
+                LineEdit {
+                    text <=> root.filter-text;
+                    placeholder-text: "Search message or commit hash";
+                    horizontal-stretch: 2;
+                    accepted(t) => { root.apply-filter(); }
+                }
+                LineEdit {
+                    text <=> root.filter-author;
+                    placeholder-text: "Author";
+                    horizontal-stretch: 1;
+                    accepted(t) => { root.apply-filter(); }
+                }
+                LineEdit {
+                    text <=> root.date-from;
+                    placeholder-text: "From YYYY-MM-DD";
+                    width: 170px;
+                    accepted(t) => { root.apply-filter(); }
+                }
+                LineEdit {
+                    text <=> root.date-to;
+                    placeholder-text: "To YYYY-MM-DD";
+                    width: 170px;
+                    accepted(t) => { root.apply-filter(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                RefPicker {
+                    text <=> root.ref-text;
+                    rows: root.ref-rows;
+                    placeholder: "Current branch (HEAD); pick a branch or tag";
+                    opacity: root.all-branches ? 0.5 : 1;
+                    edited(t) => { root.ref-edited(t); }
+                    chosen(r) => { root.ref-chosen(r); }
+                    accepted(t) => { root.apply-filter(); }
+                    horizontal-stretch: 1;
+                }
+                OpButton {
+                    text: "Find...";
+                    enabled: !root.all-branches;
+                    clicked => { root.find-clicked(); }
+                }
+                Toggle {
+                    text: "All branches";
+                    on: root.all-branches;
+                    toggled => { root.all-branches = !root.all-branches; root.apply-filter(); }
+                }
+                Toggle {
+                    text: "First parent only";
+                    on: root.first-parent;
+                    toggled => { root.first-parent = !root.first-parent; root.apply-filter(); }
+                }
+                Toggle {
+                    text: "Show merges";
+                    on: root.show-merges;
+                    toggled => { root.show-merges = !root.show-merges; root.apply-filter(); }
+                }
+                if root.has-scope: Toggle {
+                    text: root.whole-project ? "Whole project" : "Only: " + root.scope-text;
+                    on: !root.whole-project;
+                    toggled => { root.whole-project = !root.whole-project; root.apply-filter(); }
+                }
+                if root.has-scope && root.single-file: Toggle {
+                    text: "Follow renames";
+                    on: root.follow;
+                    enabled: !root.whole-project;
+                    toggled => { root.follow = !root.follow; root.apply-filter(); }
+                }
+                OpButton {
+                    text: "Apply";
+                    primary: true;
+                    clicked => { root.apply-filter(); }
+                }
+            }
+            if root.filter-error != "": Text {
+                text: root.filter-error;
+                color: GitTheme.failure;
+            }
+
+            // ---- commit list ----
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: Theme.header-height;
+                        background: Theme.header-bg;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 8px;
+                            Text { width: 62px; text: "Commit"; color: Theme.text-muted; font-size: Theme.font-size-small; vertical-alignment: center; }
+                            Text { horizontal-stretch: 1; text: "Message"; color: Theme.text-muted; font-size: Theme.font-size-small; vertical-alignment: center; }
+                            Text { width: 150px; text: "Author"; color: Theme.text-muted; font-size: Theme.font-size-small; vertical-alignment: center; }
+                            Text { width: 124px; text: "Date"; color: Theme.text-muted; font-size: Theme.font-size-small; vertical-alignment: center; }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+                        list := ListView {
+                            for row[i] in root.rows: Rectangle {
+                                height: Theme.row-height;
+                                width: list.visible-width;
+                                clip: true;
+                                background: row.selected ? (fs.has-focus ? Theme.cursor-bg : Theme.surface-alt)
+                                    : mod(i, 2) == 0 ? Theme.surface : Theme.surface-alt;
+                                if row.selected: Rectangle {
+                                    background: fs.has-focus ? transparent : Theme.border;
+                                    opacity: 0.4;
+                                }
+                                if i == root.cursor: Rectangle {
+                                    border-width: 1px;
+                                    border-color: fs.has-focus ? Theme.accent : Theme.text-muted;
+                                }
+                                HorizontalLayout {
+                                    padding-left: Theme.pad;
+                                    padding-right: Theme.pad;
+                                    spacing: 8px;
+                                    Text {
+                                        width: 62px;
+                                        text: row.hash;
+                                        font-family: Theme.mono-font;
+                                        font-size: 12px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        clip: true;
+                                        horizontal-stretch: 1;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            for b in row.refs: Badge { badge: b; }
+                                            Text {
+                                                text: row.subject;
+                                                color: row.merge ? Theme.text-muted : Theme.text;
+                                                vertical-alignment: center;
+                                                overflow: clip;
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        width: 150px;
+                                        text: row.author;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        width: 124px;
+                                        text: row.date;
+                                        color: Theme.text-muted;
+                                        font-family: Theme.mono-font;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    pointer-event(e) => {
+                                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                            fs.focus();
+                                            root.row-clicked(i, e.modifiers.control, e.modifiers.shift);
+                                        }
+                                    }
+                                    double-clicked => { root.row-double-clicked(i); }
+                                }
+                            }
+                        }
+                        if root.rows.length == 0: Text {
+                            text: root.loading ? "Loading..." : "No commits";
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        fs := FocusScope {
+                            width: 0;
+                            height: 0;
+                            key-pressed(e) => {
+                                if e.text == Key.UpArrow { root.move-cursor(-1, e.modifiers.shift); return accept; }
+                                if e.text == Key.DownArrow { root.move-cursor(1, e.modifiers.shift); return accept; }
+                                if e.text == Key.PageUp { root.move-cursor(-root.page-size, e.modifiers.shift); return accept; }
+                                if e.text == Key.PageDown { root.move-cursor(root.page-size, e.modifiers.shift); return accept; }
+                                if e.text == Key.Home { root.move-cursor(-1000000, e.modifiers.shift); return accept; }
+                                if e.text == Key.End { root.move-cursor(1000000, e.modifiers.shift); return accept; }
+                                if e.text == Key.Return { root.row-double-clicked(root.cursor); return accept; }
+                                if e.modifiers.control && (e.text == "c" || e.text == "C") { root.act(0); return accept; }
+                                return reject;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- status and commit actions ----
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.status;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                OpButton { text: "Copy hash"; enabled: root.any; clicked => { root.act(0); } }
+                OpButton { text: "Create branch..."; enabled: root.one && !root.busy; clicked => { root.act(1); } }
+                OpButton { text: "Create tag..."; enabled: root.one && !root.busy; clicked => { root.act(2); } }
+                OpButton { text: "Switch to this"; enabled: root.one && !root.busy; clicked => { root.act(3); } }
+                OpButton { text: "Revert"; enabled: root.any && !root.busy; clicked => { root.act(4); } }
+                OpButton { text: "Cherry-pick"; enabled: root.any && !root.busy; clicked => { root.act(5); } }
+                OpButton { text: "Reset to here..."; enabled: root.one && !root.busy; clicked => { root.act(6); } }
+                OpButton { text: "Compare revisions"; enabled: root.can-compare; clicked => { root.act(7); } }
+            }
+            if root.prompt-kind != 0: Rectangle {
+                background: Theme.surface-alt;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                height: pv.preferred-height + 12px;
+                pv := VerticalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.prompt-title;
+                            color: Theme.text;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.prompt-kind == 3: ComboBox {
+                            model: ["Soft (keep index and files)", "Mixed (reset index)", "Hard (discard all changes)"];
+                            current-index <=> root.prompt-mode;
+                            min-width: 240px;
+                        }
+                        if root.prompt-kind == 3 && root.prompt-mode == 2: LineEdit {
+                            text <=> root.prompt-confirm;
+                            placeholder-text: "Type RESET to confirm";
+                            width: 190px;
+                            accepted(t) => { root.prompt-ok(); }
+                        }
+                        if root.prompt-kind != 3: LineEdit {
+                            text <=> root.prompt-name;
+                            placeholder-text: root.prompt-kind == 1 ? "Branch name" : "Tag name";
+                            horizontal-stretch: 1;
+                            init => { self.focus(); }
+                            accepted(t) => { root.prompt-ok(); }
+                        }
+                        if root.prompt-kind == 2: LineEdit {
+                            text <=> root.prompt-message;
+                            placeholder-text: "Message (optional: makes an annotated tag)";
+                            horizontal-stretch: 1;
+                            accepted(t) => { root.prompt-ok(); }
+                        }
+                        if root.prompt-kind == 1: CheckBox {
+                            text: "Switch to it";
+                            checked <=> root.prompt-flag;
+                        }
+                        if root.prompt-kind == 3: Rectangle { horizontal-stretch: 1; }
+                        OpButton { text: "OK"; primary: true; clicked => { root.prompt-ok(); } }
+                        OpButton { text: "Cancel"; clicked => { root.prompt-cancel(); } }
+                    }
+                    if root.prompt-error != "": Text {
+                        text: root.prompt-error;
+                        color: GitTheme.failure;
+                    }
+                }
+            }
+
+            // ---- splitter ----
+            Rectangle {
+                height: 6px;
+                background: sp.has-hover || sp.pressed ? Theme.accent : Theme.border;
+                opacity: 0.5;
+                border-radius: 3px;
+                property <length> start-y;
+                property <length> start-h;
+                sp := TouchArea {
+                    mouse-cursor: MouseCursor.row-resize;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down {
+                            parent.start-y = self.absolute-position.y + self.mouse-y;
+                            parent.start-h = root.bottom-h;
+                        }
+                    }
+                    moved => {
+                        root.bottom-h = max(110px, min(root.height - 300px,
+                            parent.start-h - (self.absolute-position.y + self.mouse-y - parent.start-y)));
+                    }
+                }
+            }
+
+            // ---- detail ----
+            HorizontalLayout {
+                height: root.bottom-h;
+                spacing: 8px;
+                // commit
+                Rectangle {
+                    horizontal-stretch: 3;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    if !root.d-has: Text {
+                        text: "Select a commit";
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if root.d-has: VerticalLayout {
+                        padding: 8px;
+                        spacing: 3px;
+                        Text {
+                            text: "Commit " + root.d-hash;
+                            font-family: Theme.mono-font;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                        Text { text: "Author:     " + root.d-author; color: Theme.text; overflow: elide; }
+                        Text { text: "Committer:  " + root.d-committer; color: Theme.text-muted; overflow: elide; }
+                        Text { text: root.d-dates; color: Theme.text-muted; font-size: Theme.font-size-small; overflow: elide; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            height: 20px;
+                            Text {
+                                text: root.d-parents.length == 1 ? "Parent:" : root.d-parents.length == 0 ? "Parents: none (root commit)" : "Parents:";
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            for p in root.d-parents: Rectangle {
+                                width: pt.preferred-width;
+                                pt := Text {
+                                    text: p.short;
+                                    font-family: Theme.mono-font;
+                                    font-size: 12px;
+                                    color: LogTheme.link;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { y: parent.height - 3px; height: 1px; background: LogTheme.link; }
+                                TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.jump(p.hash); }
+                                }
+                            }
+                            if root.d-refs.length > 0: Text { text: "  Refs:"; color: Theme.text-muted; vertical-alignment: center; }
+                            for b in root.d-refs: Badge { badge: b; }
+                        }
+                        TextEdit {
+                            text: root.d-message;
+                            read-only: true;
+                            wrap: word-wrap;
+                            font-size: Theme.font-size;
+                            vertical-stretch: 1;
+                        }
+                    }
+                }
+                // changed files
+                Rectangle {
+                    horizontal-stretch: 2;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    VerticalLayout {
+                        Rectangle {
+                            height: 22px;
+                            background: Theme.header-bg;
+                            Text {
+                                x: Theme.pad;
+                                width: parent.width - 2 * Theme.pad;
+                                height: parent.height;
+                                text: root.files-loading ? "Changed files: loading..." : "Changed files: " + root.files-summary;
+                                font-size: Theme.font-size-small;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            clip: true;
+                            flist := ListView {
+                                for f[i] in root.files: Rectangle {
+                                    height: Theme.row-height;
+                                    width: flist.visible-width;
+                                    background: i == root.files-cursor ? Theme.cursor-bg
+                                        : mod(i, 2) == 0 ? Theme.surface : Theme.surface-alt;
+                                    HorizontalLayout {
+                                        padding-left: Theme.pad;
+                                        padding-right: Theme.pad;
+                                        spacing: 8px;
+                                        Text {
+                                            width: 14px;
+                                            text: f.letter;
+                                            font-family: Theme.mono-font;
+                                            font-weight: 700;
+                                            color: GitTheme.status-color(f.status);
+                                            vertical-alignment: center;
+                                            horizontal-alignment: center;
+                                        }
+                                        Text {
+                                            text: f.path;
+                                            color: Theme.text;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: f.stats;
+                                            color: Theme.text-muted;
+                                            font-family: Theme.mono-font;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                            horizontal-alignment: right;
+                                        }
+                                    }
+                                    TouchArea {
+                                        clicked => { root.file-click(i); }
+                                        double-clicked => { root.file-open(i); }
+                                    }
+                                }
+                            }
+                            if root.files.length == 0: Text {
+                                text: root.files-loading ? "Loading..." : root.d-has ? "No file changes" : "";
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.revert-visible: ConfirmOverlay {
+        width: root.width;
+        height: root.height;
+        title: root.revert-title;
+        text: root.revert-text;
+        ok-label: "Revert";
+        danger: false;
+        ok-primary: true;
+        option-label: "Do not commit automatically (stage the changes only)";
+        option-checked <=> root.revert-no-commit;
+        accepted => { root.revert-accepted(); }
+        cancelled => { root.revert-cancelled(); }
+    }
+}

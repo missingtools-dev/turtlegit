@@ -1,0 +1,548 @@
+import { Pane, PaneInfo, LocationItem, TabItem } from "pane.slint";
+import { TableColumn, TableRow, TableKey, ColumnAlign } from "widgets/table.slint";
+import { Theme } from "widgets/theme.slint";
+import { Button } from "std-widgets.slint";
+export { ViewerWindow, ViewerRow } from "dialogs/viewer.slint";
+export { EditorSettingsDialog } from "dialogs/editor_settings.slint";
+export { PropertiesDialog } from "dialogs/properties.slint";
+export { AppearanceDialog } from "dialogs/appearance.slint";
+export { FavoritesDialog, FavRow } from "dialogs/favorites.slint";
+export { ChecksumDialog } from "dialogs/checksum.slint";
+export { GitProgressDialog, LogRow } from "dialogs/git_progress.slint";
+export { AskpassDialog } from "dialogs/askpass.slint";
+export { GitInitDialog } from "dialogs/git_init.slint";
+export { GitCloneDialog } from "dialogs/git_clone.slint";
+export { SwitchDialog } from "dialogs/git_switch.slint";
+export { BranchDialog, BranchRow } from "dialogs/git_branch.slint";
+export { SettingsDialog, SettingsRow } from "dialogs/git_settings.slint";
+export { GitFetchDialog } from "dialogs/git_fetch.slint";
+export { GitPullDialog } from "dialogs/git_pull.slint";
+export { GitPushDialog } from "dialogs/git_push.slint";
+export { GitNetResultDialog } from "dialogs/git_netresult.slint";
+export { GitMergeDialog } from "dialogs/git_merge.slint";
+export { GitStashDialog } from "dialogs/git_stash.slint";
+export { GitAmDialog } from "dialogs/git_am.slint";
+export { GitConflictsWindow, GitOpConfirmDialog, ConflictRow } from "dialogs/git_conflicts.slint";
+export { GitStashListWindow, StashRow, StashFileRow } from "dialogs/git_stash_list.slint";
+export { FileRow } from "widgets/filelist.slint";
+export { RefRow } from "widgets/refpicker.slint";
+import { ContextMenuOverlay, MenuItemData } from "widgets/ctxmenu.slint";
+import { ConfirmOverlay } from "dialogs/git_confirm.slint";
+export { GitCommitDialog } from "dialogs/git_commit.slint";
+export { GitRevertDialog } from "dialogs/git_revert.slint";
+export { GitLogWindow, CommitRow, RefBadge, ChangeRow, ParentLink } from "dialogs/git_log.slint";
+export { GitDiffWindow } from "dialogs/git_diff.slint";
+export { CommitSearchDialog, HitRow } from "dialogs/git_commit_search.slint";
+export { GitDiffPreviewWindow, DiffLine, DiffRange } from "dialogs/git_diff_preview.slint";
+export { GitMergeEditorWindow, MergeRow, ResultRow } from "dialogs/git_merge_editor.slint";
+
+// Types the Rust side needs by name (impl_table_glue!, enums, structs).
+export { TableColumn, TableRow, TableKey, ColumnAlign, PaneInfo, LocationItem, TabItem,MenuItemData, Theme }
+// File operation dialogs (features/fileops).
+export { TransferDialog } from "dialogs/transfer.slint";
+export { DeleteDialog } from "dialogs/delete.slint";
+export { NameDialog } from "dialogs/name_prompt.slint";
+export { ConflictDialog } from "dialogs/conflict.slint";
+export { ProgressDialog } from "dialogs/progress.slint";
+
+/// Label of one F-key button; `bound` is false while no action owns the key.
+export struct FKey {
+    /// The key: 3 for F3 ... 10 for F10.
+    number: int,
+    label: string,
+    bound: bool,
+}
+
+component FKeyButton inherits Rectangle {
+    in property <int> number;
+    in property <FKey> info;
+    callback clicked();
+    height: 24px;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius;
+    background: ta.pressed ? Theme.cursor-bg : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    ta := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        spacing: 4px;
+        alignment: center;
+        Text {
+            text: "F" + root.number;
+            font-size: Theme.font-size-small;
+            color: Theme.accent;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.info.label;
+            font-size: Theme.font-size;
+            color: root.info.bound ? Theme.text : Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component MenuBarButton inherits Rectangle {
+    in property <string> text;
+    callback clicked(length, length);
+    width: label.preferred-width + 24px;
+    background: touch.pressed ? Theme.cursor-bg : touch.has-hover ? Theme.surface-alt : transparent;
+    border-radius: Theme.radius;
+    label := Text {
+        text: root.text;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(root.absolute-position.x, root.absolute-position.y + root.height); }
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <string> version;
+    in-out property <string> status: "Ready";
+    /// Task progress 0..1, or a negative value when no task is running.
+    in property <float> progress: -1;
+    /// 0 = left, 1 = right.
+    in-out property <int> active-pane: 0;
+    /// Index 0 = left, 1 = right.
+    in property <[PaneInfo]> panes;
+    in property <[TableRow]> left-rows;
+    in property <[TableRow]> right-rows;
+    in-out property <[TableColumn]> left-columns;
+    in-out property <[TableColumn]> right-columns;
+    /// Labels of the F-key buttons F3-F8 and F10 (from the action registry).
+    in property <[FKey]> fkeys;
+    /// Inline prompt (the + / - pattern entry).
+    in property <bool> prompt-visible: false;
+    in property <string> prompt-label;
+    in property <string> prompt-text;
+    /// Context menu (see widgets/ctxmenu.slint); position in window coordinates.
+    in property <bool> menu-visible: false;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    in property <[MenuItemData]> menu-items;
+    in property <[MenuItemData]> menu-sub-items;
+    /// Quick-location buttons (same list above both panes).
+    in property <[LocationItem]> locations;
+    /// Tabs of each pane (the bar is shown when a pane has more than one).
+    in property <[TabItem]> left-tabs;
+    in property <[TabItem]> right-tabs;
+    /// Active pane's folder, already shortened, shown left of the command line.
+    in property <string> cmd-path;
+    /// Whether the panes currently list hidden files (read by the appearance dialog).
+    in property <bool> hidden-shown;
+
+    callback fkey(int);
+    /// Click on the status text or the progress indicator (brings a background copy / move window back).
+    callback status-clicked();
+    /// Menu bar button clicked: (index, x, y of its bottom-left corner).
+    callback menubar-clicked(int, length, length);
+    /// Location button clicked: (side, index).
+    /// (pane, location index, open in a new tab)
+    callback location-clicked(int, int, bool);
+    /// Star button of a pane clicked: (side, x, y of its bottom-right corner).
+    callback star-clicked(int, length, length);
+    callback tab-clicked(int, int);
+    callback tab-closed(int, int);
+    callback tab-new(int);
+    /// (pane, from, to) after a drag and drop in the tab row
+    callback tab-moved(int, int, int);
+    callback row-middle-clicked(int, int);
+    /// Enter in the command line.
+    callback command-submitted(string);
+    /// Invoked (from any feature, via AppHandle::refresh_panes) to re-read both panes.
+    callback refresh-panes();
+    /// Invoked (via AppHandle) after background git status refreshes finished.
+    callback git-refreshed();
+    /// Click on a pane's branch badge: (side).
+    callback branch-clicked(int);
+    /// Click on the administrator strip of a pane: (side).
+    callback banner-clicked(int);
+    /// "Open this tab as administrator?" card (permission denied): text, and the two answers.
+    in-out property <bool> offer-visible: false;
+    in property <string> offer-text;
+    in property <string> offer-ok-label: "Open as administrator";
+    callback offer-accepted();
+    callback offer-cancelled();
+    /// Pane-level command by name (see panes.rs), used by builtin actions.
+    callback pane-command(string);
+    callback focus-requested(int);
+    callback row-clicked(int, int, bool, bool);
+    /// Mouse drag and drop of files between the panes (panes/dnd.rs).
+    pure callback drag-token() -> data-transfer;
+    callback row-drag-started(int, int);
+    callback drag-ended();
+    /// (target side, payload) -> 0 nothing, 1 copy, 2 move
+    pure callback drop-action(int, data-transfer) -> int;
+    callback dropped(int, data-transfer);
+    /// SHIFT held while dragging (panes/dnd.rs): the drop label reads Move.
+    in-out property <bool> dnd-move: false;
+    /// Window x (logical px) where the right pane starts; for drops from other applications.
+    out property <length> right-pane-x: right.absolute-position.x;
+    callback row-double-clicked(int, int);
+    callback sort-requested(int, int);
+    callback key-intent(int, TableKey, bool, bool);
+    callback key-text(int, string, bool, bool, bool) -> bool;
+    callback path-submitted(int, string) -> bool;
+    callback prompt-accepted(string);
+    callback prompt-cancelled();
+    /// Right click in a pane: (side, row or -1, x, y).
+    callback context-requested(int, int, length, length);
+    callback menu-activated(int);
+    callback menu-submenu(int);
+    callback menu-dismissed();
+    /// Inline rename result: (side, row, text) / (side, row).
+    callback rename-accepted(int, int, string);
+    callback rename-cancelled(int, int);
+
+    public function focus-table(side: int) {
+        if (side == 0) { left.focus-table(); } else { right.focus-table(); }
+    }
+    public function reveal(side: int, row: int) {
+        if (side == 0) { left.reveal(row); } else { right.reveal(row); }
+    }
+    public function begin-edit(side: int, row: int, text: string, select-end: int) {
+        if (side == 0) { left.begin-edit(row, text, select-end); } else { right.begin-edit(row, text, select-end); }
+    }
+    public function begin-path-edit(side: int) {
+        if (side == 0) { left.begin-path-edit(); } else { right.begin-path-edit(); }
+    }
+    /// Open menu bar menu `i` (Files, Mark, Commands, Git, Settings) below its button,
+    /// as if it had been clicked (used by F9).
+    public function open-menubar(i: int) {
+        if (i == 0) { root.menubar-clicked(0, b0.absolute-position.x, b0.absolute-position.y + b0.height); }
+        else if (i == 1) { root.menubar-clicked(1, b1.absolute-position.x, b1.absolute-position.y + b1.height); }
+        else if (i == 2) { root.menubar-clicked(2, b2.absolute-position.x, b2.absolute-position.y + b2.height); }
+        else if (i == 3) { root.menubar-clicked(3, b3.absolute-position.x, b3.absolute-position.y + b3.height); }
+        else { root.menubar-clicked(4, b4.absolute-position.x, b4.absolute-position.y + b4.height); }
+    }
+    public function focus-command() {
+        cmd-input.focus();
+        cmd-input.select-all();
+    }
+    /// Typing in a pane starts the command line: `text` is the new full content and
+    /// `cursor` its length in bytes (the cursor goes to the end).
+    public function start-command(text: string, cursor: int) {
+        cmd-input.text = text;
+        cmd-input.focus();
+        cmd-input.set-selection-offsets(cursor, cursor);
+    }
+    public function command-text() -> string {
+        return cmd-input.text;
+    }
+    public function clear-command() {
+        cmd-input.text = "";
+    }
+    public function page-size(side: int) -> int {
+        return side == 0 ? left.page-size : right.page-size;
+    }
+
+    title: (root.panes.length > root.active-pane ? root.panes[root.active-pane].path + " - " : "") + "TurtleGIT " + root.version;
+    icon: @image-url("assets/icon.png");
+    background: Theme.bg;
+    min-width: 640px;
+    min-height: 400px;
+    preferred-width: 1100px;
+    preferred-height: 700px;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        // no padding here: the menu bar runs to the window edges; the rest has its own
+        padding: 0;
+        spacing: 0;
+
+        // menu bar
+        Rectangle {
+            vertical-stretch: 0;
+            height: 25px;
+            background: Theme.header-bg;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 2px;
+                padding-left: 2px;
+                b0 := MenuBarButton { text: "Files"; clicked(x, y) => { root.menubar-clicked(0, x, y); } }
+                b1 := MenuBarButton { text: "Mark"; clicked(x, y) => { root.menubar-clicked(1, x, y); } }
+                b2 := MenuBarButton { text: "Commands"; clicked(x, y) => { root.menubar-clicked(2, x, y); } }
+                b3 := MenuBarButton { text: "Git"; clicked(x, y) => { root.menubar-clicked(3, x, y); } }
+                b4 := MenuBarButton { text: "Settings"; clicked(x, y) => { root.menubar-clicked(4, x, y); } }
+            }
+            // thin line under the bar
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        VerticalLayout {
+        vertical-stretch: 1;
+        padding: 4px;
+        spacing: 4px;
+
+        // The two panes always share the width equally: plain geometry, not a layout, so the
+        // columns' widths (a pane's preferred width) can never move the separator.
+        Rectangle {
+            vertical-stretch: 1;
+            left := Pane {
+                x: 0px;
+                y: 0px;
+                width: (parent.width - 4px) / 2;
+                height: parent.height;
+                min-width: 0px;
+                dnd-move: root.dnd-move;
+                info: root.panes.length > 0 ? root.panes[0] : { path: "", footer: "", sort-column: -1, sort-ascending: true, git-branch: "", git-detached: false, git-sync: "", git-operation: "", git-conflicts: "", git-limited: false, space: "", location: -1, banner: "", banner-kind: 0 };
+                rows: root.left-rows;
+                columns <=> root.left-columns;
+                active: root.active-pane == 0;
+                locations: root.locations;
+                tabs: root.left-tabs;
+                tab-clicked(i) => { root.tab-clicked(0, i); }
+                tab-closed(i) => { root.tab-closed(0, i); }
+                tab-new => { root.tab-new(0); }
+                tab-moved(f, t) => { root.tab-moved(0, f, t); }
+                show-tabs: root.left-tabs.length > 1 || root.right-tabs.length > 1;
+                row-middle-clicked(i) => { root.row-middle-clicked(0, i); }
+                location-clicked(i, t) => { root.location-clicked(0, i, t); }
+                star-clicked(x, y) => { root.star-clicked(0, x, y); }
+                focus-requested => { root.focus-requested(0); }
+                drag-token() => { return root.drag-token(); }
+                row-drag-started(i) => { root.row-drag-started(0, i); }
+                drag-ended => { root.drag-ended(); }
+                drop-action(d) => { return root.drop-action(0, d); }
+                dropped(d) => { root.dropped(0, d); }
+                row-clicked(i, c, s) => { root.row-clicked(0, i, c, s); }
+                row-double-clicked(i) => { root.row-double-clicked(0, i); }
+                sort-requested(c) => { root.sort-requested(0, c); }
+                key-intent(k, c, s) => { root.key-intent(0, k, c, s); }
+                key-text(t, c, a, s) => { return root.key-text(0, t, c, a, s); }
+                path-submitted(t) => { return root.path-submitted(0, t); }
+                context-requested(r, x, y) => { root.context-requested(0, r, x, y); }
+                edit-accepted(r, t) => { root.rename-accepted(0, r, t); }
+                edit-cancelled(r) => { root.rename-cancelled(0, r); }
+                branch-clicked => { root.branch-clicked(0); }
+                banner-clicked => { root.banner-clicked(0); }
+            }
+            right := Pane {
+                x: left.width + 4px;
+                y: 0px;
+                width: parent.width - left.width - 4px;
+                height: parent.height;
+                min-width: 0px;
+                dnd-move: root.dnd-move;
+                info: root.panes.length > 1 ? root.panes[1] : { path: "", footer: "", sort-column: -1, sort-ascending: true, git-branch: "", git-detached: false, git-sync: "", git-operation: "", git-conflicts: "", git-limited: false, space: "", location: -1, banner: "", banner-kind: 0 };
+                rows: root.right-rows;
+                columns <=> root.right-columns;
+                active: root.active-pane == 1;
+                locations: root.locations;
+                tabs: root.right-tabs;
+                tab-clicked(i) => { root.tab-clicked(1, i); }
+                tab-closed(i) => { root.tab-closed(1, i); }
+                tab-new => { root.tab-new(1); }
+                tab-moved(f, t) => { root.tab-moved(1, f, t); }
+                show-tabs: root.left-tabs.length > 1 || root.right-tabs.length > 1;
+                row-middle-clicked(i) => { root.row-middle-clicked(1, i); }
+                location-clicked(i, t) => { root.location-clicked(1, i, t); }
+                star-clicked(x, y) => { root.star-clicked(1, x, y); }
+                focus-requested => { root.focus-requested(1); }
+                drag-token() => { return root.drag-token(); }
+                row-drag-started(i) => { root.row-drag-started(1, i); }
+                drag-ended => { root.drag-ended(); }
+                drop-action(d) => { return root.drop-action(1, d); }
+                dropped(d) => { root.dropped(1, d); }
+                row-clicked(i, c, s) => { root.row-clicked(1, i, c, s); }
+                row-double-clicked(i) => { root.row-double-clicked(1, i); }
+                sort-requested(c) => { root.sort-requested(1, c); }
+                key-intent(k, c, s) => { root.key-intent(1, k, c, s); }
+                key-text(t, c, a, s) => { return root.key-text(1, t, c, a, s); }
+                path-submitted(t) => { return root.path-submitted(1, t); }
+                context-requested(r, x, y) => { root.context-requested(1, r, x, y); }
+                edit-accepted(r, t) => { root.rename-accepted(1, r, t); }
+                edit-cancelled(r) => { root.rename-cancelled(1, r); }
+                branch-clicked => { root.branch-clicked(1); }
+                banner-clicked => { root.banner-clicked(1); }
+            }
+        }
+
+        // command line: current folder + a field that runs commands
+        HorizontalLayout {
+            vertical-stretch: 0;
+            height: 24px;
+            spacing: 6px;
+            Text {
+                text: root.cmd-path + " >";
+                font-family: Theme.mono-font;
+                font-size: Theme.font-size;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+                max-width: 520px;
+                overflow: elide;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: cmd-input.has-focus ? Theme.accent : Theme.border;
+                border-radius: Theme.radius;
+                cmd-input := TextInput {
+                    x: Theme.pad;
+                    width: parent.width - 2 * Theme.pad;
+                    height: parent.height;
+                    font-family: Theme.mono-font;
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                    selection-background-color: Theme.selection-bg;
+                    selection-foreground-color: Theme.selection-text;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => { root.command-submitted(self.text); }
+                    key-pressed(e) => {
+                        if (e.text == Key.Escape) {
+                            self.text = "";
+                            root.focus-requested(root.active-pane);
+                            root.focus-table(root.active-pane);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if cmd-input.text == "" && !cmd-input.has-focus: Text {
+                    x: Theme.pad;
+                    text: "command (cd <dir> changes folder; other commands run in a terminal)";
+                    font-size: Theme.font-size-small;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.prompt-visible: Rectangle {
+            height: 26px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.accent;
+            border-radius: Theme.radius;
+            FocusScope {
+                key-pressed(e) => {
+                    if (e.text == Key.Escape) {
+                        root.prompt-cancelled();
+                        return accept;
+                    }
+                    return reject;
+                }
+                HorizontalLayout {
+                    padding-left: Theme.pad;
+                    padding-right: Theme.pad;
+                    spacing: Theme.pad;
+                    Text {
+                        text: root.prompt-label;
+                        font-size: Theme.font-size;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    prompt-input := TextInput {
+                        horizontal-stretch: 1;
+                        font-size: Theme.font-size;
+                        color: Theme.text;
+                        selection-background-color: Theme.selection-bg;
+                        selection-foreground-color: Theme.selection-text;
+                        vertical-alignment: center;
+                        single-line: true;
+                        init => {
+                            self.text = root.prompt-text;
+                            self.focus();
+                            self.select-all();
+                        }
+                        accepted => { root.prompt-accepted(self.text); }
+                        changed has-focus => {
+                            if (!self.has-focus && root.prompt-visible) {
+                                root.prompt-cancelled();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // status bar
+        HorizontalLayout {
+            vertical-stretch: 0;
+            height: 18px;
+            spacing: 8px;
+            Text {
+                text: root.status;
+                font-size: Theme.font-size;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                TouchArea {
+                    clicked => { root.status-clicked(); }
+                }
+            }
+            if root.progress >= 0: Rectangle {
+                width: 160px;
+                height: 8px;
+                background: Theme.border;
+                border-radius: 4px;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.progress, 0, 1);
+                    background: Theme.accent;
+                    border-radius: 4px;
+                }
+                // clicking the indicator brings the progress window back, like the text
+                TouchArea {
+                    clicked => { root.status-clicked(); }
+                }
+            }
+        }
+
+        // F-key bar
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 3px;
+            // No buttons for F1, F2 (rename is a keyboard shortcut) and F9 (Commands menu).
+            for info in root.fkeys: FKeyButton {
+                number: info.number;
+                info: info;
+                clicked => { root.fkey(info.number); }
+            }
+        }
+        }
+    }
+
+    if root.offer-visible: ConfirmOverlay {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        title: "Administrator mode";
+        text: root.offer-text;
+        ok-label: root.offer-ok-label;
+        danger: false;
+        ok-primary: true;
+        accepted => { root.offer-visible = false; root.offer-accepted(); }
+        cancelled => { root.offer-visible = false; root.offer-cancelled(); }
+    }
+
+    if root.menu-visible: ContextMenuOverlay {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        items: root.menu-items;
+        sub-items: root.menu-sub-items;
+        anchor-x: root.menu-x;
+        anchor-y: root.menu-y;
+        activated(i) => { root.menu-activated(i); }
+        submenu-opened(i) => { root.menu-submenu(i); }
+        dismissed => { root.menu-dismissed(); }
+    }
+}

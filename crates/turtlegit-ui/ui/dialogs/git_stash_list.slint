@@ -1,0 +1,189 @@
+// Stash list window (src/features/git_stash.rs, action git.stash-list): the stashes on top,
+// the files of the selected stash below, action buttons at the bottom.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, OpTextField, DialogScope } from "fileop_parts.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+
+export struct StashRow {
+    refname: string,
+    branch: string,
+    message: string,
+    date: string,
+}
+
+export struct StashFileRow {
+    /// M A D T or ?
+    status: string,
+    path: string,
+}
+
+export component GitStashListWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading;
+    in property <[StashRow]> stashes;
+    in-out property <int> selected: -1;
+    in property <[StashFileRow]> files;
+    in property <int> file-selected: -1;
+    in property <string> note;
+    in property <bool> busy;
+    /// Branch-name prompt (Create branch from stash).
+    in-out property <bool> branch-prompt;
+    in-out property <string> branch-name;
+    in-out property <bool> confirm-drop;
+    in property <string> confirm-text;
+    callback select(int);
+    callback select-file(int);
+    callback apply();
+    callback pop();
+    callback drop-confirmed();
+    callback create-branch(string);
+    callback show-diff();
+    callback refresh();
+    callback close-clicked();
+
+    title: "Stash list";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 760px;
+    preferred-height: 560px;
+    min-width: 560px;
+    min-height: 400px;
+
+    DialogScope {
+        init => { self.focus(); }
+        cancel => { if root.confirm-drop { root.confirm-drop = false; } else if root.branch-prompt { root.branch-prompt = false; } else { root.close-clicked(); } }
+        confirm => { if root.branch-prompt && !root.confirm-drop { root.create-branch(root.branch-name); } else if !root.confirm-drop { root.close-clicked(); } }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            Text {
+                text: root.heading;
+                color: Theme.text;
+                font-weight: 700;
+            }
+            // stash list
+            Rectangle {
+                vertical-stretch: 3;
+                min-height: 100px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: Theme.header-height;
+                        background: Theme.header-bg;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            spacing: 8px;
+                            Text { text: "Stash"; width: 80px; font-size: Theme.font-size-small; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                            Text { text: "Branch"; width: 120px; font-size: Theme.font-size-small; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                            Text { text: "Date"; width: 130px; font-size: Theme.font-size-small; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                            Text { text: "Message"; horizontal-stretch: 1; font-size: Theme.font-size-small; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                        }
+                    }
+                    ListView {
+                        for s[i] in root.stashes: Rectangle {
+                            height: Theme.row-height;
+                            background: i == root.selected ? Theme.cursor-bg : ta.has-hover ? Theme.surface-alt : transparent;
+                            ta := TouchArea { clicked => { root.select(i); } }
+                            HorizontalLayout {
+                                padding-left: Theme.pad;
+                                padding-right: Theme.pad;
+                                spacing: 8px;
+                                Text { text: s.refname; width: 80px; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                                Text { text: s.branch; width: 120px; font-size: Theme.font-size; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                                Text { text: s.date; width: 130px; font-size: Theme.font-size; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                                Text { text: s.message; horizontal-stretch: 1; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+                if root.stashes.length == 0: Text {
+                    text: "No stashes";
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: "Files in the selected stash (double-click to show the diff)";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+            }
+            Rectangle {
+                vertical-stretch: 2;
+                min-height: 70px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                ListView {
+                    for f[i] in root.files: Rectangle {
+                        height: Theme.row-height;
+                        background: i == root.file-selected ? Theme.cursor-bg : fta.has-hover ? Theme.surface-alt : transparent;
+                        fta := TouchArea {
+                            clicked => { root.select-file(i); }
+                            double-clicked => { root.select-file(i); root.show-diff(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 8px;
+                            Text {
+                                text: f.status;
+                                width: 14px;
+                                font-size: Theme.font-size;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                color: f.status == "A" ? GitTheme.st-added
+                                    : f.status == "D" ? GitTheme.st-deleted
+                                    : f.status == "?" ? GitTheme.st-untracked : GitTheme.st-modified;
+                            }
+                            Text { text: f.path; horizontal-stretch: 1; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                        }
+                    }
+                }
+            }
+            if root.branch-prompt: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "New branch name:"; color: Theme.text; vertical-alignment: center; }
+                OpTextField {
+                    text <=> root.branch-name;
+                    horizontal-stretch: 1;
+                    accepted(t) => { root.create-branch(t); }
+                }
+                OpButton { text: "Create"; primary: true; clicked => { root.create-branch(root.branch-name); } }
+                OpButton { text: "Cancel"; clicked => { root.branch-prompt = false; } }
+            }
+            Text {
+                text: root.note == "" ? " " : root.note;
+                color: GitTheme.log-warning;
+                font-size: Theme.font-size-small;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                OpButton { text: "Apply"; enabled: root.selected >= 0 && !root.busy; clicked => { root.apply(); } }
+                OpButton { text: "Pop"; enabled: root.selected >= 0 && !root.busy; clicked => { root.pop(); } }
+                OpButton { text: "Drop..."; enabled: root.selected >= 0 && !root.busy; danger: true; clicked => { root.confirm-drop = true; } }
+                OpButton { text: "Branch..."; enabled: root.selected >= 0 && !root.busy; clicked => { root.branch-prompt = true; } }
+                OpButton { text: "Show diff"; enabled: root.file-selected >= 0 && !root.busy; clicked => { root.show-diff(); } }
+                Rectangle { horizontal-stretch: 1; }
+                OpButton { text: "Refresh"; clicked => { root.refresh(); } }
+                OpButton { text: "Close"; primary: true; clicked => { root.close-clicked(); } }
+            }
+        }
+    }
+    if root.confirm-drop: ConfirmOverlay {
+        title: "Drop stash?";
+        text: root.confirm-text;
+        ok-label: "Drop";
+        accepted => { root.confirm-drop = false; root.drop-confirmed(); }
+        cancelled => { root.confirm-drop = false; }
+    }
+}

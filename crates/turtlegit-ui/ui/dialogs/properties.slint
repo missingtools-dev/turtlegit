@@ -1,0 +1,244 @@
+// Fallback Properties dialog (features/properties.rs), shown when the desktop
+// has no file-manager properties service. Permission state is owned by Rust:
+// the checkboxes only emit `bit-toggled`, so the 3x3 grid and the octal field
+// can never disagree.
+import { ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
+import { DialogScope, OpButton } from "fileop_parts.slint";
+import { Theme } from "../widgets/theme.slint";
+
+component PermBox inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    width: 20px;
+    height: 20px;
+    border-color: fs.has-focus ? Theme.text : touch.has-hover && root.enabled ? Theme.accent : Theme.border;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-radius: 3px;
+    background: Theme.surface;
+    opacity: root.enabled ? 1.0 : 0.5;
+    Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 2px;
+        background: root.checked ? Theme.accent : transparent;
+    }
+    // Tab stop; Space toggles (Enter falls through to the dialog's default action).
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggled(); }
+    }
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    spacing: 10px;
+    Text {
+        text: root.label;
+        color: Theme.text-muted;
+        width: 84px;
+        vertical-alignment: top;
+    }
+    Text {
+        text: root.value;
+        color: root.value-color;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        vertical-alignment: top;
+    }
+}
+
+export component PropertiesDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> name;
+    in property <string> full-path;
+    in property <string> kind;
+    in property <string> link-target;
+    in property <string> size-text;
+    in property <string> modified;
+    in property <string> created;
+    in property <bool> size-busy;
+    in property <bool> is-dir;
+    /// Several items selected: summary only, no permission editing.
+    in property <bool> multi;
+
+    in property <[bool]> bits;
+    in-out property <string> octal;
+    in property <bool> octal-valid: true;
+    in property <string> mode-text;
+    in property <[string]> users;
+    in property <[string]> groups;
+    in-out property <string> user;
+    in-out property <string> group;
+    in-out property <bool> recursive;
+    in property <bool> busy;
+    in property <string> error;
+    in property <string> success;
+
+    callback bit-toggled(int, bool);
+    callback octal-edited(string);
+    /// The OK button applies and then closes (Apply keeps the dialog open).
+    in-out property <bool> close-after-apply;
+    callback apply();
+    callback applied(bool, string);
+    callback dismiss();
+
+    title: "Properties - " + root.name;
+    preferred-width: 540px;
+    min-width: 520px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    fs := DialogScope {
+        cancel => { root.dismiss(); }
+        confirm => { root.close-after-apply = true; root.apply(); }
+        confirm-enabled: !root.multi && !root.busy && root.octal-valid;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+
+        Text {
+            text: root.name;
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+
+        InfoRow { label: "Location"; value: root.full-path; }
+        InfoRow { label: "Type"; value: root.kind; }
+        if root.link-target != "": InfoRow { label: "Link target"; value: root.link-target; }
+        InfoRow {
+            label: "Size";
+            value: root.size-text + (root.size-busy ? "  (counting...)" : "");
+        }
+        if root.created != "": InfoRow { label: "Created"; value: root.created; }
+        if root.modified != "": InfoRow { label: "Modified"; value: root.modified; }
+
+        if !root.multi: VerticalLayout {
+            spacing: 8px;
+            Rectangle { height: 1px; background: Theme.border; }
+
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: "Owner"; color: Theme.text-muted; width: 84px; vertical-alignment: center; }
+                owner-box := ComboBox {
+                    init => { self.focus(); }
+                    model: root.users;
+                    current-value <=> root.user;
+                    enabled: !root.busy;
+                    horizontal-stretch: 1;
+                }
+                Text { text: "Group"; color: Theme.text-muted; vertical-alignment: center; }
+                ComboBox {
+                    model: root.groups;
+                    current-value <=> root.group;
+                    enabled: !root.busy;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            // permission grid
+            GridLayout {
+                spacing: 6px;
+                Row {
+                    Text { text: ""; }
+                    Text { text: "Read"; color: Theme.text-muted; horizontal-alignment: center; }
+                    Text { text: "Write"; color: Theme.text-muted; horizontal-alignment: center; }
+                    Text { text: "Execute"; color: Theme.text-muted; horizontal-alignment: center; }
+                }
+                for cls[ci] in ["Owner", "Group", "Others"]: Row {
+                    Text { text: cls; color: Theme.text; vertical-alignment: center; }
+                    for p[pi] in ["r", "w", "x"]: Rectangle {
+                        PermBox {
+                            checked: root.bits[ci * 3 + pi];
+                            enabled: !root.busy;
+                            toggled => { root.bit-toggled(ci * 3 + pi, !self.checked); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                for sp[si] in ["Set UID", "Set GID", "Sticky"]: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    PermBox {
+                        checked: root.bits[9 + si];
+                        enabled: !root.busy;
+                        toggled => { root.bit-toggled(9 + si, !self.checked); }
+                    }
+                    Text { text: sp; color: Theme.text; vertical-alignment: center; }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: "Octal"; color: Theme.text-muted; width: 84px; vertical-alignment: center; }
+                LineEdit {
+                    text <=> root.octal;
+                    width: 90px;
+                    enabled: !root.busy;
+                    input-type: text;
+                    edited(t) => { root.octal-edited(t); }
+                    accepted(t) => { root.close-after-apply = true; root.apply(); }
+                }
+                Text {
+                    text: root.octal-valid ? root.mode-text : "invalid octal mode";
+                    color: root.octal-valid ? Theme.text-muted : Theme.marked-text;
+                    font-family: Theme.mono-font;
+                    vertical-alignment: center;
+                }
+            }
+            if root.is-dir: CheckBox {
+                text: "Apply recursively to all contents";
+                checked <=> root.recursive;
+                enabled: !root.busy;
+            }
+        }
+
+        // One reserved line for error / success, so the dialog does not grow after Apply.
+        Text {
+            text: root.error != "" ? root.error : root.success != "" ? root.success : " ";
+            color: root.error != "" ? Theme.marked-text : Theme.accent;
+            wrap: word-wrap;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if !root.multi: OpButton {
+                text: "OK";
+                primary: true;
+                enabled: !root.busy && root.octal-valid;
+                clicked => { root.close-after-apply = true; root.apply(); }
+            }
+            if !root.multi: OpButton {
+                text: "Apply";
+                enabled: !root.busy && root.octal-valid;
+                clicked => { root.close-after-apply = false; root.apply(); }
+            }
+            close-btn := OpButton {
+                init => { if root.multi { self.focus-button(); } }
+                text: "Close";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+    }
+
+
+}

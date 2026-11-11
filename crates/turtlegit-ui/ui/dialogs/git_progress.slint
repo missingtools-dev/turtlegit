@@ -1,0 +1,232 @@
+// Command progress / log window (TortoiseGit style). Driven by the Rust side
+// (src/dialogs/git_progress.rs, `GitProgressWindow::run`); hosts never touch this
+// file directly. Properties:
+//   heading       window title
+//   step-text     what is running ("Step 2 of 3: Fetch")
+//   stage-text    current git progress stage ("Receiving objects: 45%")
+//   status-text   "Running..." / "Succeeded" / "Failed (exit code 1)" / "Cancelled"
+//   state         0 running, 1 succeeded, 2 failed, 3 cancelled
+//   progress      0..1, or negative = indeterminate
+//   log           [LogRow]  kind: 0 command, 1 stdout, 2 stderr, 3 progress, 4 warning,
+//                 5 error, 6 info (same order as turtlegit_core::git::progress::LogKind)
+//   auto-close    "Close automatically when done" checkbox
+// Callbacks: cancel(), close-clicked(), copy-log(), auto-close-toggled(bool).
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, OpCheckBox, DialogScope } from "fileop_parts.slint";
+
+export struct LogRow {
+    kind: int,
+    text: string,
+    stage: string,
+}
+
+component ProgressBar inherits Rectangle {
+    in property <float> value: -1; // negative = indeterminate
+    in property <bool> running: true;
+    in property <color> tint: Theme.accent;
+    height: 10px;
+    border-radius: 5px;
+    background: Theme.header-bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    // determinate / finished
+    if root.value >= 0 || !root.running: Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value < 0 ? 1.0 : root.value, 0, 1);
+        background: root.tint;
+    }
+    // indeterminate: a block sliding back and forth
+    if root.value < 0 && root.running: Rectangle {
+        property <float> phase: mod(animation-tick() / 1.6s, 1.0);
+        property <float> pos: phase < 0.5 ? phase * 2 : (1 - phase) * 2;
+        width: parent.width * 0.3;
+        x: (parent.width - self.width) * pos;
+        background: root.tint;
+    }
+}
+
+export component GitProgressDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading: "Git";
+    in property <string> step-text;
+    in property <string> stage-text;
+    in property <string> status-text: "Running...";
+    in property <int> state: 0;
+    in property <float> progress: -1;
+    in property <[LogRow]> log;
+    in-out property <bool> auto-close: false;
+    callback cancel();
+    callback close-clicked();
+    callback copy-log();
+    callback auto-close-toggled(bool);
+
+    title: root.heading;
+    preferred-width: 760px;
+    preferred-height: 460px;
+    min-width: 420px;
+    min-height: 260px;
+    background: Theme.bg;
+
+    /// Rust hands the text over; it is copied through a hidden TextInput (Slint has no
+    /// direct clipboard API).
+    public function copy-to-clipboard(text: string) {
+        clip.text = text;
+        clip.select-all();
+        clip.copy();
+    }
+    clip := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        enabled: false;
+    }
+
+    property <color> state-color: root.state == 1 ? GitTheme.success
+        : root.state == 2 ? GitTheme.failure
+        : root.state == 3 ? Theme.text-muted
+        : Theme.accent;
+
+    DialogScope {
+        init => { self.focus(); }
+        cancel => { if root.state != 0 { root.close-clicked(); } }
+        confirm => { root.close-clicked(); }
+        confirm-enabled: root.state != 0;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+
+            // header: step + stage + bar
+            VerticalLayout {
+                spacing: 4px;
+                vertical-stretch: 0;
+                Text {
+                    text: root.step-text;
+                    font-size: Theme.font-size;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                ProgressBar {
+                    value: root.progress;
+                    running: root.state == 0;
+                    tint: root.state-color;
+                }
+                Text {
+                    text: root.stage-text == "" ? " " : root.stage-text;
+                    font-size: Theme.font-size-small;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+
+            // log
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                // The virtualised viewport settles its height a frame later: scroll once now
+                // and once more shortly after.
+                settle := Timer {
+                    interval: 40ms;
+                    running: false;
+                    triggered => {
+                        self.running = false;
+                        if root.follow-log {
+                            list.content-y = min(0px, list.visible-height - list.content-height);
+                        }
+                    }
+                }
+                list := ListView {
+                    changed content-height => {
+                        if root.follow-log {
+                            self.content-y = min(0px, self.visible-height - self.content-height);
+                            settle.running = true;
+                        }
+                    }
+                    changed content-y => {
+                        root.follow-log = self.content-y <= self.visible-height - self.content-height + 2px;
+                    }
+                    for row in root.log: Rectangle {
+                        height: 17px;
+                        Text {
+                            x: 6px;
+                            width: max(parent.width - 12px, self.preferred-width);
+                            height: parent.height;
+                            text: row.text;
+                            font-family: Theme.mono-font;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            wrap: no-wrap;
+                            color: row.kind == 0 ? GitTheme.log-command
+                                : row.kind == 3 ? GitTheme.log-progress
+                                : row.kind == 4 ? GitTheme.log-warning
+                                : row.kind == 5 ? GitTheme.log-error
+                                : row.kind == 6 ? GitTheme.log-info
+                                : Theme.text;
+                            font-weight: row.kind == 0 ? 600 : 400;
+                        }
+                    }
+                }
+            }
+
+            // status line
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: root.state-color;
+                }
+                Text {
+                    text: root.status-text;
+                    font-size: Theme.font-size;
+                    font-weight: 600;
+                    color: root.state == 0 ? Theme.text : root.state-color;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // buttons
+            HorizontalLayout {
+                spacing: 8px;
+                OpCheckBox {
+                    text: "Close automatically when done";
+                    checked <=> root.auto-close;
+                    toggled => { root.auto-close-toggled(self.checked); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                OpButton {
+                    text: "Copy log";
+                    clicked => { root.copy-log(); }
+                }
+                OpButton {
+                    text: "Cancel";
+                    enabled: root.state == 0;
+                    clicked => { root.cancel(); }
+                }
+                OpButton {
+                    text: "Close";
+                    primary: root.state != 0;
+                    enabled: root.state != 0;
+                    clicked => { root.close-clicked(); }
+                }
+            }
+        }
+    }
+
+    property <bool> follow-log: true;
+}

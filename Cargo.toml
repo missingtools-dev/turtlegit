@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/turtlegit-core", "crates/turtlegit-ui"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/missingtools-dev/turtlegit"
+homepage = "https://github.com/missingtools-dev/turtlegit"
+
+[workspace.dependencies]
+slint = { version = "1.18", features = ["unstable-winit-030"] }
+slint-build = "1.18"
+turtlegit-core = { path = "crates/turtlegit-core" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Keep debug builds small: every worktree/agent has its own target directory.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

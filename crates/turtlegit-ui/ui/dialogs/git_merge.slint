@@ -1,0 +1,178 @@
+// Merge dialog (src/features/git_merge.rs, action git.merge).
+// RefPicker for the revision to merge, a preview line, fast-forward policy, squash /
+// no-commit, message, strategy and the safety options.
+import { ComboBox } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { RefRow } from "../widgets/refpicker.slint";
+import { RevisionPicker } from "../widgets/revpicker.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+
+component Label inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-size-small;
+}
+
+export component GitMergeDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    /// "Merge into: branch main".
+    in property <string> into-text;
+    in-out property <string> ref-text;
+    in property <[RefRow]> ref-rows;
+    in property <string> preview;
+    in property <bool> preview-problem;
+    /// 0 default, 1 no fast-forward, 2 fast-forward only.
+    in-out property <int> ff-mode: 0;
+    in-out property <bool> squash;
+    in-out property <bool> no-commit;
+    in-out property <string> message;
+    in property <[string]> strategies;
+    in-out property <int> strategy-index: 0;
+    in property <[string]> strategy-opts;
+    in-out property <int> strategy-opt-index: 0;
+    in-out property <bool> allow-unrelated;
+    in-out property <bool> autostash;
+    /// Shown when HEAD is detached.
+    in property <string> detached-warning;
+    in-out property <bool> detached-ok;
+    in property <string> dirty-note;
+    in property <string> error;
+    in property <bool> busy;
+    callback ref-edited(string);
+    callback ref-chosen(int);
+    callback find-clicked();
+    callback options-changed();
+    callback accepted();
+    callback cancelled();
+    changed squash => { root.options-changed(); }
+    changed no-commit => { root.options-changed(); }
+    changed ff-mode => { root.options-changed(); }
+    changed allow-unrelated => { root.options-changed(); }
+    changed autostash => { root.options-changed(); }
+    changed detached-ok => { root.options-changed(); }
+
+    title: "Merge";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 560px;
+    preferred-height: 600px;
+    min-width: 480px;
+    min-height: 520px;
+
+    DialogScope {
+        init => { picker.focus-input(); }
+        cancel => { root.cancelled(); }
+        confirm => { root.accepted(); }
+        confirm-enabled: !root.busy;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            Text {
+                text: root.into-text;
+                color: Theme.text;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Label { text: "Merge this branch, tag or commit into the current branch:"; }
+            picker := RevisionPicker {
+                text <=> root.ref-text;
+                rows: root.ref-rows;
+                edited(t) => { root.ref-edited(t); }
+                chosen(r) => { root.ref-chosen(r); }
+                find-clicked => { root.find-clicked(); }
+                accepted(t) => { root.accepted(); }
+            }
+            Text {
+                text: root.preview == "" ? " " : root.preview;
+                color: root.preview-problem ? GitTheme.log-warning : GitTheme.success;
+                wrap: word-wrap;
+            }
+            if root.detached-warning != "": VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.detached-warning;
+                    color: GitTheme.log-warning;
+                    font-size: Theme.font-size-small;
+                    wrap: word-wrap;
+                }
+                OpCheckBox {
+                    text: "Merge into the detached HEAD anyway";
+                    checked <=> root.detached-ok;
+                }
+            }
+
+            Label { text: "Fast-forward"; }
+            ComboBox {
+                model: ["Default (fast-forward when possible)", "No fast-forward (always create a merge commit)", "Fast-forward only (fail otherwise)"];
+                current-index <=> root.ff-mode;
+            }
+            OpCheckBox {
+                text: "Squash (stage the changes, no merge commit)";
+                checked <=> root.squash;
+            }
+            OpCheckBox {
+                text: "Do not commit (stop before the merge commit)";
+                checked <=> root.no-commit;
+            }
+            Label { text: "Merge commit message (optional)"; }
+            OpTextField {
+                text <=> root.message;
+                accepted(t) => { root.accepted(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Label { text: "Strategy (-s)"; }
+                    ComboBox {
+                        model: root.strategies;
+                        current-index <=> root.strategy-index;
+                        selected(v) => { root.options-changed(); }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Label { text: "Strategy option (-X)"; }
+                    ComboBox {
+                        model: root.strategy-opts;
+                        current-index <=> root.strategy-opt-index;
+                        selected(v) => { root.options-changed(); }
+                    }
+                }
+            }
+            OpCheckBox {
+                text: "Allow unrelated histories";
+                checked <=> root.allow-unrelated;
+            }
+            OpCheckBox {
+                text: "Autostash (stash local changes first, re-apply afterwards)";
+                checked <=> root.autostash;
+            }
+            if root.dirty-note != "": Text {
+                text: root.dirty-note;
+                font-size: Theme.font-size-small;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                OpButton {
+                    text: root.busy ? "Checking..." : "Merge";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.accepted(); }
+                }
+            }
+        }
+    }
+}

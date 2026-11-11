@@ -1,0 +1,345 @@
+// 3-way merge editor window (features/git_merge_editor.rs, action `git.resolve`, step 3.2).
+// All state lives in Rust (widgets/mergeview.rs view-model); this file lays things out,
+// shows the state and forwards user actions.
+//
+// Properties (in)
+//   heading, subtitle     window title line / "what are ours and theirs" explanation
+//   mode                  0 loading, 1 editor, 2 message (binary, delete/modify, submodule, error)
+//   message, choice-a, choice-b   text of the message view and its (optional) buttons
+//   rows, result-rows, gutter-chars, max-chars-*, t-label, b-label, o-label,
+//   manual, current-conflict      forwarded to the MergeView (widgets/mergeview.slint)
+//   conflict-count, unresolved, can-resolve (hunk buttons usable), can-undo, can-redo,
+//   dirty, hunk-state (text for the current conflict), status (bottom line), busy
+//   confirm-visible/-title/-text/-ok   the in-window ConfirmOverlay
+// In-out: ws-ignore (whitespace-insensitive merge), result-text (manual editor text)
+// Callbacks
+//   prev-conflict(), next-conflict(), take(int) with 0 ours, 1 theirs, 2 both (ours then
+//   theirs), 3 both (theirs then ours), 4 base, 5 reset hunk; take-all(int) with 0 ours,
+//   1 theirs; undo(), redo(), ws-toggled(bool), save(), mark-resolved(), reset-clicked(),
+//   close-clicked(), row-clicked(int), start-manual(), reset-to-hunks(), result-edited(string),
+//   choice(int) (0 = choice-a, 1 = choice-b), confirm-accepted(), confirm-cancelled().
+// Keys: F7/F8 or Alt+Up/Alt+Down previous/next conflict; Ctrl+1..5 take ours / theirs / both /
+//   both reversed / base; Ctrl+0 reset hunk; Ctrl+S save; Ctrl+Z / Ctrl+Y undo / redo; Esc close.
+// Functions: scroll-top-to(int), scroll-result-to(int).
+import { CheckBox } from "std-widgets.slint";
+import { OpButton, DialogScope } from "fileop_parts.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { MergeView, MergeRow, ResultRow, MergeTheme } from "../widgets/mergeview.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+export { MergeRow, ResultRow }
+
+export component GitMergeEditorWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading;
+    in property <string> subtitle;
+    in property <int> mode: 0;
+    in property <string> message;
+    in property <string> choice-a;
+    in property <string> choice-b;
+    in property <[MergeRow]> rows;
+    in property <[ResultRow]> result-rows;
+    in property <int> gutter-chars: 4;
+    in property <int> max-chars-t;
+    in property <int> max-chars-b;
+    in property <int> max-chars-o;
+    in property <int> max-chars-r;
+    in property <string> t-label;
+    in property <string> b-label;
+    in property <string> o-label;
+    in property <bool> manual: false;
+    in property <int> current-conflict: -1;
+    in property <int> conflict-count: 0;
+    in property <int> unresolved: 0;
+    in property <bool> can-resolve: false;
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <bool> dirty: false;
+    in property <bool> busy: false;
+    in property <string> hunk-state;
+    in property <string> status;
+    in property <bool> confirm-visible: false;
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    in property <string> confirm-ok: "OK";
+    in-out property <bool> ws-ignore: false;
+    in-out property <string> result-text;
+    callback prev-conflict();
+    callback next-conflict();
+    callback take(int);
+    callback take-all(int);
+    callback undo();
+    callback redo();
+    callback ws-toggled(bool);
+    callback save();
+    callback mark-resolved();
+    callback reset-clicked();
+    callback close-clicked();
+    callback row-clicked(int);
+    callback start-manual();
+    callback reset-to-hunks();
+    callback result-edited(string);
+    callback choice(int);
+    callback confirm-accepted();
+    callback confirm-cancelled();
+
+    public function scroll-top-to(r: int) {
+        view.scroll-top-to(r);
+    }
+    public function scroll-result-to(r: int) {
+        view.scroll-result-to(r);
+    }
+
+    title: root.heading;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        confirm-enabled: false;
+        cancel => { root.close-clicked(); }
+        init => {
+            self.focus();
+        }
+        extra-key(e) => {
+            if root.confirm-visible {
+                if e.text == Key.Escape {
+                    root.confirm-cancelled();
+                    return true;
+                }
+                if e.text == Key.Return {
+                    root.confirm-accepted();
+                    return true;
+                }
+                return false;
+            }
+            if e.text == Key.Escape {
+                root.close-clicked();
+                return true;
+            }
+            if root.mode != 1 {
+                return false;
+            }
+            if e.text == Key.F8 || (e.modifiers.alt && e.text == Key.DownArrow) {
+                root.next-conflict();
+                return true;
+            }
+            if e.text == Key.F7 || (e.modifiers.alt && e.text == Key.UpArrow) {
+                root.prev-conflict();
+                return true;
+            }
+            if e.modifiers.control {
+                if e.text == "1" && root.can-resolve { root.take(0); return true; }
+                if e.text == "2" && root.can-resolve { root.take(1); return true; }
+                if e.text == "3" && root.can-resolve { root.take(2); return true; }
+                if e.text == "4" && root.can-resolve { root.take(3); return true; }
+                if e.text == "5" && root.can-resolve { root.take(4); return true; }
+                if e.text == "0" && root.can-resolve { root.take(5); return true; }
+                if e.text == "s" { root.save(); return true; }
+                if e.text == "z" && root.can-undo { root.undo(); return true; }
+                if e.text == "y" && root.can-redo { root.redo(); return true; }
+            }
+            return false;
+        }
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+
+            // title
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: root.heading;
+                    color: Theme.text;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+
+                Text {
+                    visible: root.subtitle != "";
+                    text: root.subtitle;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-size-small;
+                    overflow: elide;
+                }
+            }
+
+            // toolbar, row 1: navigation and per-hunk decisions
+            if root.mode == 1: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                OpButton {
+                    text: "\u{25B2} Previous";
+                    enabled: root.conflict-count > 0;
+                    clicked => { root.prev-conflict(); }
+                }
+
+                OpButton {
+                    text: "\u{25BC} Next";
+                    enabled: root.conflict-count > 0;
+                    clicked => { root.next-conflict(); }
+                }
+
+                Rectangle { width: 10px; }
+                Text {
+                    text: "Current conflict:";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                OpButton { text: "Take ours"; enabled: root.can-resolve; clicked => { root.take(0); } }
+                OpButton { text: "Take theirs"; enabled: root.can-resolve; clicked => { root.take(1); } }
+                OpButton { text: "Both (ours, theirs)"; enabled: root.can-resolve; clicked => { root.take(2); } }
+                OpButton { text: "Both (theirs, ours)"; enabled: root.can-resolve; clicked => { root.take(3); } }
+                OpButton { text: "Base"; enabled: root.can-resolve; clicked => { root.take(4); } }
+                OpButton { text: "Reset hunk"; enabled: root.can-resolve; clicked => { root.take(5); } }
+            }
+
+            // toolbar, row 2: whole-file decisions, history, options
+            if root.mode == 1: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: "Remaining conflicts:";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                OpButton { text: "All ours"; enabled: !root.manual && root.unresolved > 0; clicked => { root.take-all(0); } }
+                OpButton { text: "All theirs"; enabled: !root.manual && root.unresolved > 0; clicked => { root.take-all(1); } }
+                Rectangle { width: 10px; }
+                OpButton { text: "Undo"; enabled: root.can-undo; clicked => { root.undo(); } }
+                OpButton { text: "Redo"; enabled: root.can-redo; clicked => { root.redo(); } }
+                Rectangle { width: 10px; }
+                CheckBox {
+                    text: "Ignore whitespace";
+                    checked <=> root.ws-ignore;
+                    toggled => { root.ws-toggled(self.checked); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.hunk-state;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // body
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px;
+                border-color: Theme.border;
+                view := MergeView {
+                    visible: root.mode == 1;
+                    rows: root.rows;
+                    result-rows: root.result-rows;
+                    gutter-chars: root.gutter-chars;
+                    max-chars-t: root.max-chars-t;
+                    max-chars-b: root.max-chars-b;
+                    max-chars-o: root.max-chars-o;
+                    max-chars-r: root.max-chars-r;
+                    t-label: root.t-label;
+                    b-label: root.b-label;
+                    o-label: root.o-label;
+                    manual: root.manual;
+                    current-conflict: root.current-conflict;
+                    result-text <=> root.result-text;
+                    row-clicked(h) => { root.row-clicked(h); }
+                    start-manual => { root.start-manual(); }
+                    reset-to-hunks => { root.reset-to-hunks(); }
+                    result-edited(t) => { root.result-edited(t); }
+                }
+
+                if root.mode == 0: Text {
+                    text: "Loading and merging...";
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.mode == 2: VerticalLayout {
+                    alignment: center;
+                    spacing: 14px;
+                    padding: 30px;
+                    Text {
+                        text: root.message;
+                        color: Theme.text;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: center;
+                        if root.choice-a != "": OpButton {
+                            text: root.choice-a;
+                            primary: true;
+                            enabled: !root.busy;
+                            clicked => { root.choice(0); }
+                        }
+                        if root.choice-b != "": OpButton {
+                            text: root.choice-b;
+                            enabled: !root.busy;
+                            clicked => { root.choice(1); }
+                        }
+                    }
+                }
+            }
+
+            // bottom bar
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.mode == 1 ? (root.manual ? "Manual edit mode" : root.unresolved == 0 ? "Unresolved: 0 (all conflicts decided)" : "Unresolved: " + root.unresolved + " of " + root.conflict-count) : "";
+                    color: root.unresolved == 0 ? GitTheme.success : GitTheme.st-conflicted;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: root.status;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                if root.mode == 1: OpButton {
+                    text: "Save";
+                    enabled: !root.busy && root.dirty;
+                    clicked => { root.save(); }
+                }
+                if root.mode == 1: OpButton {
+                    text: "Mark resolved";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.mark-resolved(); }
+                }
+                if root.mode == 1: OpButton {
+                    text: "Reset";
+                    enabled: !root.busy;
+                    clicked => { root.reset-clicked(); }
+                }
+                OpButton {
+                    text: "Close";
+                    clicked => { root.close-clicked(); }
+                }
+            }
+        }
+    }
+
+    if root.confirm-visible: ConfirmOverlay {
+        title: root.confirm-title;
+        text: root.confirm-text;
+        ok-label: root.confirm-ok;
+        danger: false;
+        accepted => { root.confirm-accepted(); }
+        cancelled => { root.confirm-cancelled(); }
+    }
+}

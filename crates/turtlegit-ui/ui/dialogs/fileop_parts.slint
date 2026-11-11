@@ -1,0 +1,237 @@
+// Small building blocks shared by the file operation dialogs (copy/move, delete,
+// new folder/file, conflict, progress). Pure presentation, Theme tokens only.
+import { Theme } from "../widgets/theme.slint";
+
+export component OpButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: fs.has-focus;
+    callback clicked();
+    min-width: 76px;
+    height: 26px;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: root.primary ? Theme.accent : Theme.border;
+    background: !root.enabled ? Theme.surface-alt
+        : ta.pressed ? Theme.cursor-bg
+        : root.danger && root.primary ? (ta.has-hover ? Theme.danger-hover : Theme.danger)
+        : root.primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
+        : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    /// Give this button the keyboard focus (initial focus of dialogs without an input field).
+    public function focus-button() {
+        fs.focus();
+    }
+    // Tab stop: Space and Enter activate THIS button (not the dialog's primary one).
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {
+                root.clicked();
+                return accept;
+            }
+            // Arrow keys choose the neighbouring button (same order as Tab).
+            if e.text == Key.LeftArrow || e.text == Key.UpArrow {
+                Theme.move-focus(false);
+                return accept;
+            }
+            if e.text == Key.RightArrow || e.text == Key.DownArrow {
+                Theme.move-focus(true);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    // focus ring
+    if fs.has-focus: Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-width: 2px;
+        border-radius: Theme.radius;
+        border-color: root.primary ? Theme.on-accent : Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            font-size: Theme.font-size;
+            color: !root.enabled ? Theme.text-muted : root.primary ? Theme.on-accent : Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+/// Single-line text field in the look of the path bar. `select-end` limits the
+/// initial selection (UTF-8 byte offset), -1 selects everything.
+export component OpTextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <int> select-end: -1;
+    in property <bool> invalid: false;
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    in property <InputType> input-type: InputType.text;
+    callback accepted(string);
+    callback edited(string);
+    height: 26px;
+    opacity: root.enabled ? 1 : 0.5;
+    background: Theme.surface;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: root.invalid ? Theme.marked-text : input.has-focus ? Theme.accent : Theme.border;
+    /// Put the keyboard cursor in the field (selection unchanged).
+    public function focus-input() {
+        input.focus();
+    }
+    public function focus-all() {
+        input.focus();
+        input.set-selection-offsets(0, root.select-end >= 0 ? root.select-end : input.text.character-count);
+    }
+    input := TextInput {
+        x: Theme.pad;
+        width: parent.width - 2 * Theme.pad;
+        height: parent.height;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        selection-background-color: Theme.selection-bg;
+        selection-foreground-color: Theme.selection-text;
+        vertical-alignment: center;
+        single-line: true;
+        wrap: no-wrap;
+        enabled: root.enabled;
+        input-type: root.input-type;
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+    }
+    if input.text == "" && root.placeholder-text != "": Text {
+        x: Theme.pad;
+        width: parent.width - 2 * Theme.pad;
+        height: parent.height;
+        text: root.placeholder-text;
+        font-size: Theme.font-size;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component OpCheckBox inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: fs.has-focus;
+    callback toggled();
+    height: 22px;
+    opacity: root.enabled ? 1 : 0.5;
+    /// Give this check box the keyboard focus.
+    public function focus-box() {
+        fs.focus();
+    }
+    function toggle() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+    // Tab stop: Space toggles, Enter falls through to the dialog's default action.
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: 3px;
+            border-width: fs.has-focus ? 2px : 1px;
+            border-radius: 2px;
+            border-color: fs.has-focus ? Theme.text : root.checked ? Theme.accent : Theme.border;
+            background: root.checked ? Theme.accent : Theme.surface;
+            if root.checked: Text {
+                text: "✓";
+                color: Theme.on-accent;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.font-size;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// Root key handler of every dialog window, so Tab/Enter/Esc behave the same everywhere:
+/// Esc cancels, Enter confirms the dialog's primary action when focus is on anything that does
+/// not use Enter itself (a focused OpButton activates itself, a single-line field fires its own
+/// `accepted`, a multi-line text edit inserts a newline; Ctrl+Enter reaches here and confirms).
+/// Tab / Shift+Tab are the window's own focus traversal over the Op* controls and std widgets.
+export component DialogScope inherits FocusScope {
+    in property <bool> confirm-enabled: true;
+    // The scope only receives the keys; it is not a Tab stop of its own (that would be a dead
+    // stop without a visible focus).
+    focus-on-tab-navigation: false;
+    /// Dialog specific keys, tried first; return true when handled.
+    callback extra-key(KeyEvent) -> bool;
+    callback confirm();
+    callback cancel();
+    key-pressed(e) => {
+        if root.extra-key(e) {
+            return accept;
+        }
+        if e.text == Key.Escape {
+            root.cancel();
+            return accept;
+        }
+        if e.text == Key.Return {
+            if root.confirm-enabled {
+                root.confirm();
+            }
+            return accept;
+        }
+        return reject;
+    }
+}
+
+/// Tab stop for small custom buttons (tabs, segmented buttons, toggles): draws the focus ring
+/// and fires `activated` on Enter / Space. Put it before the TouchArea inside the button.
+export component TabStop inherits FocusScope {
+    callback activated();
+    key-pressed(e) => {
+        if e.text == Key.Return || e.text == " " {
+            root.activated();
+            return accept;
+        }
+        return reject;
+    }
+    if root.has-focus: Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-width: 2px;
+        border-radius: Theme.radius;
+        border-color: Theme.accent;
+    }
+}

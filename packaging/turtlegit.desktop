@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TurtleGIT
+GenericName=File Manager
+Comment=Dual-pane file manager with TortoiseGit-style git tools
+Exec=env -u WAYLAND_DISPLAY turtlegit
+Icon=turtlegit
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=git;files;commander;dual-pane;
+StartupWMClass=turtlegit

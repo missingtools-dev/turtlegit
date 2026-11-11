@@ -1,0 +1,101 @@
+// Checksum results dialog (features/checksum.rs). Rust pushes one line per
+// finished file into `body` and updates `status`; Copy copies the whole text
+// through a hidden TextInput (no direct clipboard API).
+import { ScrollView } from "std-widgets.slint";
+import { DialogScope, OpButton } from "fileop_parts.slint";
+import { Theme } from "../widgets/theme.slint";
+
+export component ChecksumDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> algo-label;
+    in property <string> body;
+    in property <string> status;
+
+    callback copy-clicked();
+    callback dismiss();
+
+    public function copy-to-clipboard(text: string) {
+        clipper.text = text;
+        clipper.select-all();
+        clipper.copy();
+    }
+
+    title: "Checksum " + root.algo-label;
+    preferred-width: 760px;
+    preferred-height: 300px;
+    min-width: 420px;
+    min-height: 200px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    clipper := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        enabled: false;
+    }
+
+    fs := DialogScope {
+        cancel => { root.dismiss(); }
+        confirm => { root.dismiss(); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            Text {
+                text: root.algo-label + " checksums";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    TextInput {
+                        text: root.body;
+                        read-only: true;
+                        wrap: no-wrap;
+                        color: Theme.text;
+                        font-family: Theme.mono-font;
+                        font-size: Theme.font-size;
+                        selection-background-color: Theme.accent;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.status;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                OpButton {
+                    text: "Copy";
+                    clicked => { root.copy-clicked(); }
+                }
+                OpButton {
+                    init => { self.focus-button(); }
+                    text: "Close";
+                    primary: true;
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,83 @@
+// "Apply patch(es)..." dialog (src/features/git_am.rs, action git.am): one mailbox file
+// (`git format-patch` output or an mbox) or folder per line, applied with `git am`.
+import { TextEdit } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpCheckBox, DialogScope } from "fileop_parts.slint";
+
+export component GitAmDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    /// "Apply patches to branch main".
+    in property <string> info;
+    /// One path per line.
+    in-out property <string> files;
+    in-out property <bool> three-way: true;
+    in-out property <bool> signoff: false;
+    in property <string> error;
+    callback accepted();
+    callback cancelled();
+
+    title: "Apply patch(es)";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 560px;
+    preferred-height: 340px;
+    min-width: 440px;
+    min-height: 300px;
+
+    DialogScope {
+        init => { list.focus(); }
+        cancel => { root.cancelled(); }
+        confirm => { root.accepted(); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            Text {
+                text: root.info;
+                color: Theme.text;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Patch files or folders, one per line (applied in this order):";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+            }
+            list := TextEdit {
+                height: 96px;
+                font-size: Theme.font-size;
+                wrap: no-wrap;
+                text <=> root.files;
+            }
+            OpCheckBox {
+                text: "3-way merge when a patch does not apply cleanly (--3way)";
+                checked <=> root.three-way;
+            }
+            OpCheckBox {
+                text: "Add a Signed-off-by line (--signoff)";
+                checked <=> root.signoff;
+            }
+            Text {
+                text: "The files must be mailbox patches as made by 'git format-patch'. If a patch stops the series, the conflict list opens: resolve and continue, skip the patch, or abort. Ctrl+Enter applies.";
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                OpButton {
+                    text: "Apply";
+                    primary: true;
+                    clicked => { root.accepted(); }
+                }
+            }
+        }
+    }
+}

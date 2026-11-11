@@ -1,0 +1,204 @@
+// Integration settings: F4 editor and the terminal for the command line (features/edit.rs).
+import { CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { DialogScope, OpButton, OpCheckBox } from "fileop_parts.slint";
+import { Theme } from "../widgets/theme.slint";
+
+export component EditorSettingsDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <string> editor;
+    in-out property <string> terminal;
+    in-out property <bool> keep-open;
+    in-out property <bool> keep-attrs: true;
+    /// Saved at once, not with the Save button.
+    callback keep-attrs-toggled(bool);
+    in-out property <bool> system-properties;
+    /// Largest file (MB) F4 opens without asking; 0 = never ask.
+    in-out property <string> size-limit;
+    /// Saved at once, like keep-attrs.
+    callback system-properties-toggled(bool);
+    /// Which program will really be started, and why.
+    in property <string> info;
+    in property <string> default-info;
+    in property <string> error;
+
+    callback edited(string);
+    callback reset();
+    callback save(string);
+    callback cancel();
+
+    title: "Integration";
+    preferred-width: 560px;
+    min-width: 460px;
+    preferred-height: 640px;
+    min-height: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        cancel => { root.cancel(); }
+        confirm => { root.save(root.editor); }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        ScrollView {
+          VerticalLayout {
+            spacing: 10px;
+            // keep the scroll bar clear of the controls
+            padding-right: 12px;
+
+        Text {
+            text: "Editor used by F4 (Edit)";
+            color: Theme.text;
+            font-weight: 700;
+        }
+        Text {
+            text: "Command line without the file name, e.g.  code -w  or  kate -n.  Leave it at the default to follow $VISUAL, $EDITOR or the desktop's default text editor. F4 uses this same editor for every file type; Enter opens a file with the application of its type.";
+            color: Theme.text-muted;
+            font-size: Theme.font-size-small;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            field := LineEdit {
+                text <=> root.editor;
+                placeholder-text: "editor command";
+                edited(t) => { root.edited(t); }
+                accepted(t) => { root.save(t); }
+            }
+            OpButton {
+                text: "Reset";
+                clicked => { root.reset(); }
+            }
+        }
+        Rectangle {
+            background: Theme.surface-alt;
+            border-color: Theme.border;
+            border-width: 1px;
+            border-radius: Theme.radius;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 3px;
+                Text {
+                    text: "Will run:  " + root.info;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Default:  " + root.default-info;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-size-small;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Text {
+            text: "Terminal for the command line";
+            color: Theme.text;
+            font-weight: 700;
+        }
+        Text {
+            text: "Commands typed under the panes (other than cd) run in a terminal window. Leave empty to detect one automatically, or enter the terminal with its execute flag, e.g.  xterm -e  or  konsole -e.";
+            color: Theme.text-muted;
+            font-size: Theme.font-size-small;
+            wrap: word-wrap;
+        }
+        LineEdit {
+            text <=> root.terminal;
+            placeholder-text: "automatic";
+            accepted(t) => { root.save(root.editor); }
+        }
+        CheckBox {
+            text: "Keep the terminal open after the command finishes";
+            checked <=> root.keep-open;
+        }
+        Text {
+            text: "Copy and move";
+            color: Theme.text;
+            font-weight: 700;
+        }
+        OpCheckBox {
+            text: "Keep owner and permissions when copying or moving (default)";
+            checked <=> root.keep-attrs;
+            toggled => { root.keep-attrs-toggled(root.keep-attrs); }
+        }
+        Text {
+            text: "The Copy / Move dialog can override this for one operation. Owner can only be kept when running as administrator.";
+            color: Theme.text-muted;
+            font-size: Theme.font-size-small;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Large files (F4)";
+            color: Theme.text;
+            font-weight: 700;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "Ask before editing files larger than";
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            LineEdit {
+                width: 70px;
+                text <=> root.size-limit;
+                input-type: number;
+                horizontal-alignment: right;
+                accepted(t) => { root.save(root.editor); }
+            }
+            Text {
+                text: "MB  (0 = never ask)";
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: "A text editor is rarely the right tool for a movie or an archive, so F4 asks first when the file is bigger than this.";
+            color: Theme.text-muted;
+            font-size: Theme.font-size-small;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Properties";
+            color: Theme.text;
+            font-weight: 700;
+        }
+        OpCheckBox {
+            text: "Use the desktop's properties window (Dolphin, Nautilus...)";
+            checked <=> root.system-properties;
+            toggled => { root.system-properties-toggled(root.system-properties); }
+        }
+        Text {
+            text: "Off (default): the built-in Properties dialog. On: the file manager of the desktop shows its own window; the built-in dialog opens only if that fails. Administrator tabs always use the built-in dialog.";
+            color: Theme.text-muted;
+            font-size: Theme.font-size-small;
+            wrap: word-wrap;
+        }
+          }
+        }
+        if root.error != "": Text {
+            text: root.error;
+            color: Theme.marked-text;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            OpButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            OpButton {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(root.editor); }
+            }
+        }
+    }
+    }
+
+    init => {
+        field.focus();
+    }
+}

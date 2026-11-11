@@ -1,0 +1,169 @@
+// "Push" dialog (src/features/git_push.rs, action git.push).
+import { ComboBox } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, OpCheckBox, OpTextField, DialogScope } from "fileop_parts.slint";
+
+component Label inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-size-small;
+}
+
+export component GitPushDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <[string]> branches;
+    in property <[string]> remotes;
+    in-out property <string> local-branch;
+    in-out property <string> remote;
+    in-out property <string> remote-branch;
+    in-out property <bool> set-upstream: false;
+    /// 0 none, 1 annotated tags reachable from the pushed branch, 2 all tags.
+    in-out property <int> tags-mode: 0;
+    in-out property <bool> dry-run: false;
+    in-out property <bool> delete-mode: false;
+    in-out property <bool> with-lease: false;
+    in-out property <bool> plain-force: false;
+    in-out property <bool> force-confirmed: false;
+    /// Current branch / detached state.
+    in property <string> info;
+    /// "3 commits ahead, 1 behind origin/main" or "new branch on the remote".
+    in property <string> tracking;
+    in property <string> error;
+    in property <bool> can-run: true;
+    in property <string> action-text: "Push";
+    callback changed();
+    callback push();
+    callback cancel();
+
+    title: "Git Push";
+    preferred-width: 540px;
+    preferred-height: 380px;
+    min-width: 440px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        init => { branch-input.focus-input(); }
+        cancel => { root.cancel(); }
+        confirm => { root.push(); }
+        confirm-enabled: root.can-run;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            Text {
+                text: root.info;
+                color: Theme.text;
+                wrap: word-wrap;
+                font-weight: 700;
+            }
+            if !root.delete-mode: Label { text: "Local branch"; }
+            if !root.delete-mode: ComboBox {
+                model: root.branches;
+                current-value <=> root.local-branch;
+                enabled: root.branches.length > 0;
+                selected(v) => { root.changed(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Label { text: "Remote"; }
+                    ComboBox {
+                        model: root.remotes;
+                        current-value <=> root.remote;
+                        enabled: root.remotes.length > 0;
+                        selected(v) => { root.changed(); }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 2;
+                    Label {
+                        text: root.delete-mode ? "Branch to delete on the remote"
+                            : "Remote branch (type a new name to create it)";
+                    }
+                    branch-input := OpTextField {
+                        text <=> root.remote-branch;
+                        edited(t) => { root.changed(); }
+                        accepted(t) => { if root.can-run { root.push(); } }
+                    }
+                }
+            }
+            Text {
+                text: root.tracking == "" ? " " : root.tracking;
+                color: Theme.text-muted;
+                font-size: Theme.font-size-small;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                OpCheckBox {
+                    text: "Set upstream (-u)";
+                    checked <=> root.set-upstream;
+                    enabled: !root.delete-mode;
+                }
+                OpCheckBox {
+                    text: "Dry run (preview only)";
+                    checked <=> root.dry-run;
+                }
+                OpCheckBox {
+                    text: "Delete remote branch";
+                    checked <=> root.delete-mode;
+                    toggled => { root.changed(); }
+                }
+            }
+            Label { text: "Tags"; }
+            ComboBox {
+                model: ["Push no tags", "Push annotated tags of the pushed history", "Push all tags"];
+                current-index <=> root.tags-mode;
+                enabled: !root.delete-mode;
+            }
+            if !root.delete-mode: OpCheckBox {
+                text: "Force with lease: overwrite the remote branch if nobody else changed it";
+                checked <=> root.with-lease;
+                toggled => { root.changed(); }
+            }
+            if !root.delete-mode && root.with-lease: Text {
+                text: "Warning: this rewrites history on the remote. Commits there that are not in your branch are lost.";
+                color: GitTheme.log-warning;
+                wrap: word-wrap;
+                font-size: Theme.font-size-small;
+            }
+            if !root.delete-mode && root.with-lease: OpCheckBox {
+                text: "Use plain --force instead (ignores what others pushed)";
+                checked <=> root.plain-force;
+                toggled => { root.changed(); }
+            }
+            if !root.delete-mode && root.with-lease && root.plain-force: OpCheckBox {
+                text: "I understand that --force can destroy other people's commits";
+                checked <=> root.force-confirmed;
+                toggled => { root.changed(); }
+            }
+            if root.delete-mode: Text {
+                text: "The branch will be removed from the remote. Local branches are not touched.";
+                color: GitTheme.log-warning;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                OpButton {
+                    text: root.action-text;
+                    primary: true;
+                    enabled: root.can-run;
+                    clicked => { root.push(); }
+                }
+            }
+        }
+    }
+}

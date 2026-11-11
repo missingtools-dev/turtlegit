@@ -1,0 +1,589 @@
+// MergeView: the body of the 3-way merge editor (step 3.2).
+//
+// Top: three read-only panes THEIRS | BASE | OURS sharing ONE row list (so vertical scrolling
+// is synchronised by construction; rows are aligned per hunk by the Rust view-model
+// `widgets/mergeview.rs`). Bottom: the RESULT pane. In hunk mode it is a read-only,
+// virtualised row list; in manual mode it is a free text editor (TextEdit).
+//
+// PUBLIC API
+//   Structs   MergeRow   one aligned row of the three panes (t-* theirs, b-* base, o-* ours;
+//                        an empty *-no means "no line here"); kind 0 unchanged, 1 changed by
+//                        ours only, 2 by theirs only, 3 same change on both sides, 4 conflict;
+//                        hunk = conflict ordinal or -1; first = first row of its hunk;
+//                        current / resolved describe the row's conflict.
+//             ResultRow  one result line in hunk mode; kind 0 plain, 1 auto-merged,
+//                        2 chosen for a resolved conflict, 3 marker line, 4 unresolved content.
+//   Properties (in)   rows, result-rows, gutter-chars, max-chars-t/-b/-o/-r (longest line per
+//                     pane, for horizontal scroll), labels (t-label, b-label, o-label),
+//                     result-label, manual (result pane is the text editor), current-conflict,
+//                     can-reset-hunks
+//   Properties (in-out) result-text   text of the manual editor
+//   Callbacks         row-clicked(hunk)          a row of a conflict was pressed
+//                     start-manual()             "Edit result" / double-click in the result
+//                     reset-to-hunks()           leave manual mode
+//                     result-edited(string)      the manual text changed
+//   Functions         scroll-top-to(row) / scroll-result-to(row)
+// Colours: MergeTheme below (built on Theme, light and dark).
+import { Button, ListView, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { GitTheme } from "gittheme.slint";
+
+export global MergeTheme {
+    out property <color> ours-bg: GitTheme.merge-ours-bg;
+    out property <color> theirs-bg: GitTheme.merge-theirs-bg;
+    out property <color> both-bg: GitTheme.merge-both-bg;
+    out property <color> conflict-bg: GitTheme.merge-conflict-bg;
+    out property <color> conflict-current-bg: GitTheme.merge-conflict-current-bg;
+    out property <color> conflict-base-bg: GitTheme.merge-conflict-base-bg;
+    out property <color> resolved-bg: GitTheme.merge-resolved-bg;
+    out property <color> auto-bg: GitTheme.merge-auto-bg;
+    out property <color> marker-bg: GitTheme.merge-marker-bg;
+    out property <color> filler-bg: GitTheme.merge-filler-bg;
+    out property <color> manual-badge-bg: GitTheme.merge-manual-badge-bg;
+}
+
+export struct MergeRow {
+    kind: int,
+    first: bool,
+    current: bool,
+    resolved: bool,
+    choice: int,
+    hunk: int,
+    t-no: string,
+    t-text: string,
+    b-no: string,
+    b-text: string,
+    o-no: string,
+    o-text: string,
+}
+
+export struct ResultRow {
+    kind: int,
+    first: bool,
+    current: bool,
+    hunk: int,
+    no: string,
+    text: string,
+}
+
+component HScroll inherits Rectangle {
+    in property <length> content-w;
+    in property <length> view-w;
+    in-out property <length> pos;
+    property <length> max-pos: max(0px, content-w - view-w);
+    property <length> thumb-w: max(24px, min(self.width, self.width * view-w / max(content-w, 1px)));
+    property <length> press-x;
+    property <length> press-pos;
+    height: 12px;
+    background: Theme.surface-alt;
+    visible: max-pos > 0px;
+    Rectangle {
+        x: max-pos > 0px ? (parent.width - thumb-w) * clamp(root.pos / max-pos, 0, 1) : 0px;
+        y: 2px;
+        width: thumb-w;
+        height: parent.height - 4px;
+        border-radius: 4px;
+        background: ta.has-hover || ta.pressed ? Theme.text-muted : Theme.border;
+    }
+
+    ta := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.press-x = self.mouse-x;
+                root.press-pos = root.pos;
+            }
+        }
+        moved => {
+            if self.pressed && root.width > thumb-w {
+                root.pos = clamp(root.press-pos + (self.mouse-x - root.press-x) * root.max-pos / (root.width - thumb-w), 0px, root.max-pos);
+            }
+        }
+        scroll-event(e) => {
+            root.pos = clamp(root.pos - e.delta-x, 0px, root.max-pos);
+            accept
+        }
+    }
+}
+
+// One pane cell: gutter with the line number + clipped, shifted code text.
+component MergeCell inherits Rectangle {
+    in property <int> pane; // 0 theirs, 1 base, 2 ours
+    in property <int> kind;
+    in property <bool> resolved;
+    in property <int> choice;
+    in property <bool> current;
+    in property <string> no;
+    in property <string> text;
+    in property <length> char-w;
+    in property <length> gutter-w;
+    in property <length> hx;
+    in property <string> font;
+    property <bool> absent: root.no == "";
+    // the pane's content went into the result (for a resolved conflict)
+    property <bool> chosen: (root.choice == 1 && root.pane == 2) || (root.choice == 2 && root.pane == 0)
+        || ((root.choice == 3 || root.choice == 4) && root.pane != 1) || (root.choice == 5 && root.pane == 1);
+    clip: true;
+    background: root.absent ? (root.kind == 0 ? Theme.surface : MergeTheme.filler-bg)
+        : root.kind == 1 ? (root.pane == 2 ? MergeTheme.ours-bg : Theme.surface)
+        : root.kind == 2 ? (root.pane == 0 ? MergeTheme.theirs-bg : Theme.surface)
+        : root.kind == 3 ? (root.pane == 1 ? Theme.surface : MergeTheme.both-bg)
+        : root.kind == 4 ? (root.resolved ? (root.chosen ? MergeTheme.resolved-bg : Theme.surface)
+            : (root.pane == 1 ? MergeTheme.conflict-base-bg
+                : (root.current ? MergeTheme.conflict-current-bg : MergeTheme.conflict-bg)))
+        : Theme.surface;
+
+    Rectangle {
+        x: root.gutter-w;
+        width: parent.width - root.gutter-w;
+        height: parent.height;
+        clip: true;
+        Text {
+            x: Theme.pad - root.hx;
+            y: 0;
+            width: self.preferred-width;
+            height: parent.height;
+            text: root.text;
+            font-family: root.font;
+            font-size: Theme.font-size;
+            color: Theme.text;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+
+    Rectangle {
+        x: 0;
+        width: root.gutter-w;
+        height: parent.height;
+        background: Theme.surface-alt.with-alpha(0.85);
+        Text {
+            width: root.gutter-w - Theme.pad;
+            height: parent.height;
+            text: root.no;
+            color: Theme.diff-gutter-text;
+            font-family: root.font;
+            font-size: Theme.font-size-small;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component MergeRowItem inherits Rectangle {
+    in property <MergeRow> line;
+    in property <length> char-w;
+    in property <length> gutter-w;
+    in property <length> marker-w;
+    in property <length> hx-t;
+    in property <length> hx-b;
+    in property <length> hx-o;
+    in property <string> font;
+    callback clicked(int);
+    property <length> pane-w: (self.width - root.marker-w - 2px) / 3;
+    height: Theme.row-height;
+
+    // marker column: current-hunk bar, state glyph on the first row
+    Rectangle {
+        x: 0;
+        width: root.marker-w;
+        height: parent.height;
+        background: root.line.kind == 4 ? (root.line.resolved ? MergeTheme.resolved-bg : MergeTheme.conflict-bg) : Theme.surface-alt;
+        Rectangle {
+            x: 0;
+            width: 3px;
+            height: parent.height;
+            background: Theme.accent;
+            visible: root.line.current;
+        }
+
+        Text {
+            x: 3px;
+            width: parent.width - 3px;
+            height: parent.height;
+            text: !root.line.first ? "" : root.line.current ? "\u{25B6}" : root.line.resolved ? "\u{2713}" : root.line.kind == 4 ? "!" : "";
+            font-size: Theme.font-size-small;
+            color: root.line.resolved ? GitTheme.success : Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    MergeCell {
+        x: root.marker-w;
+        width: root.pane-w;
+        height: parent.height;
+        pane: 0;
+        kind: root.line.kind;
+        resolved: root.line.resolved;
+        choice: root.line.choice;
+        current: root.line.current;
+        no: root.line.t-no;
+        text: root.line.t-text;
+        char-w: root.char-w;
+        gutter-w: root.gutter-w;
+        hx: root.hx-t;
+        font: root.font;
+    }
+
+    MergeCell {
+        x: root.marker-w + root.pane-w + 1px;
+        width: root.pane-w;
+        height: parent.height;
+        pane: 1;
+        kind: root.line.kind;
+        resolved: root.line.resolved;
+        choice: root.line.choice;
+        current: root.line.current;
+        no: root.line.b-no;
+        text: root.line.b-text;
+        char-w: root.char-w;
+        gutter-w: root.gutter-w;
+        hx: root.hx-b;
+        font: root.font;
+    }
+
+    MergeCell {
+        x: root.marker-w + (root.pane-w + 1px) * 2;
+        width: root.pane-w;
+        height: parent.height;
+        pane: 2;
+        kind: root.line.kind;
+        resolved: root.line.resolved;
+        choice: root.line.choice;
+        current: root.line.current;
+        no: root.line.o-no;
+        text: root.line.o-text;
+        char-w: root.char-w;
+        gutter-w: root.gutter-w;
+        hx: root.hx-o;
+        font: root.font;
+    }
+
+    Rectangle {
+        x: root.marker-w + root.pane-w;
+        width: 1px;
+        background: Theme.border;
+    }
+
+    Rectangle {
+        x: root.marker-w + root.pane-w * 2 + 1px;
+        width: 1px;
+        background: Theme.border;
+    }
+
+    TouchArea {
+        clicked => {
+            root.clicked(root.line.hunk);
+        }
+    }
+}
+
+component ResultRowItem inherits Rectangle {
+    in property <ResultRow> line;
+    in property <length> char-w;
+    in property <length> gutter-w;
+    in property <length> marker-w;
+    in property <length> hx;
+    in property <string> font;
+    callback clicked(int);
+    callback dbl-clicked();
+    height: Theme.row-height;
+    background: root.line.kind == 1 ? MergeTheme.auto-bg
+        : root.line.kind == 2 ? MergeTheme.resolved-bg
+        : root.line.kind == 3 ? MergeTheme.marker-bg
+        : root.line.kind == 4 ? (root.line.current ? MergeTheme.conflict-current-bg : MergeTheme.conflict-bg)
+        : Theme.surface;
+    clip: true;
+
+    Rectangle {
+        x: 0;
+        width: root.marker-w;
+        height: parent.height;
+        background: Theme.surface-alt;
+        Rectangle {
+            x: 0;
+            width: 3px;
+            height: parent.height;
+            background: Theme.accent;
+            visible: root.line.current;
+        }
+    }
+
+    Rectangle {
+        x: root.marker-w + root.gutter-w;
+        width: parent.width - self.x;
+        height: parent.height;
+        clip: true;
+        Text {
+            x: Theme.pad - root.hx;
+            width: self.preferred-width;
+            height: parent.height;
+            text: root.line.text;
+            font-family: root.font;
+            font-size: Theme.font-size;
+            color: root.line.kind == 3 ? GitTheme.failure : Theme.text;
+            font-weight: root.line.kind == 3 ? 700 : 400;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+
+    Rectangle {
+        x: root.marker-w;
+        width: root.gutter-w;
+        height: parent.height;
+        background: Theme.surface-alt.with-alpha(0.85);
+        Text {
+            width: root.gutter-w - Theme.pad;
+            height: parent.height;
+            text: root.line.no;
+            color: Theme.diff-gutter-text;
+            font-family: root.font;
+            font-size: Theme.font-size-small;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            root.clicked(root.line.hunk);
+        }
+        double-clicked => {
+            root.dbl-clicked();
+        }
+    }
+}
+
+export component MergeView inherits Rectangle {
+    in property <[MergeRow]> rows;
+    in property <[ResultRow]> result-rows;
+    in property <int> gutter-chars: 4;
+    in property <int> max-chars-t: 0;
+    in property <int> max-chars-b: 0;
+    in property <int> max-chars-o: 0;
+    in property <int> max-chars-r: 0;
+    in property <string> t-label;
+    in property <string> b-label;
+    in property <string> o-label;
+    in property <string> result-label: "RESULT";
+    in property <bool> manual: false;
+    in property <int> current-conflict: -1;
+    in-out property <string> result-text;
+    callback row-clicked(int);
+    callback start-manual();
+    callback reset-to-hunks();
+    callback result-edited(string);
+
+    property <string> font: Theme.mono-font;
+    property <length> char-w: used-w.width / 10;
+    property <length> gutter-w: (gutter-chars + 1) * char-w + Theme.pad;
+    property <length> marker-w: 18px;
+    property <length> pane-w: (list.visible-width - marker-w - 2px) / 3;
+    property <length> hx-t;
+    property <length> hx-b;
+    property <length> hx-o;
+    property <length> hx-r;
+    background: Theme.surface;
+    clip: true;
+
+    used-w := Text {
+        visible: false;
+        text: "WWWWWWWWWW";
+        font-family: root.font;
+        font-size: Theme.font-size;
+    }
+
+    public function scroll-top-to(r: int) {
+        list.content-y = -clamp((r - 2) * Theme.row-height, 0px, max(0px, list.content-height - list.visible-height));
+    }
+    public function scroll-result-to(r: int) {
+        rlist.content-y = -clamp((r - 2) * Theme.row-height, 0px, max(0px, rlist.content-height - rlist.visible-height));
+    }
+
+    VerticalLayout {
+        // pane captions
+        Rectangle {
+            height: Theme.header-height;
+            background: Theme.header-bg;
+            Text {
+                x: root.marker-w + Theme.pad;
+                width: root.pane-w - Theme.pad;
+                text: root.t-label;
+                color: Theme.text;
+                font-size: Theme.font-size-small;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                x: root.marker-w + root.pane-w + 1px + Theme.pad;
+                width: root.pane-w - Theme.pad;
+                text: root.b-label;
+                color: Theme.text;
+                font-size: Theme.font-size-small;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                x: root.marker-w + (root.pane-w + 1px) * 2 + Theme.pad;
+                width: root.pane-w - Theme.pad;
+                text: root.o-label;
+                color: Theme.text;
+                font-size: Theme.font-size-small;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        list := ListView {
+            vertical-stretch: 3;
+            for line[i] in root.rows: MergeRowItem {
+                line: line;
+                char-w: root.char-w;
+                gutter-w: root.gutter-w;
+                marker-w: root.marker-w;
+                hx-t: root.hx-t;
+                hx-b: root.hx-b;
+                hx-o: root.hx-o;
+                font: root.font;
+                clicked(h) => {
+                    root.row-clicked(h);
+                }
+            }
+        }
+
+        Rectangle {
+            height: 12px;
+            HScroll {
+                x: root.marker-w;
+                width: root.pane-w;
+                content-w: root.max-chars-t * root.char-w + 4 * Theme.pad;
+                view-w: root.pane-w - root.gutter-w;
+                pos <=> root.hx-t;
+            }
+
+            HScroll {
+                x: root.marker-w + root.pane-w + 1px;
+                width: root.pane-w;
+                content-w: root.max-chars-b * root.char-w + 4 * Theme.pad;
+                view-w: root.pane-w - root.gutter-w;
+                pos <=> root.hx-b;
+            }
+
+            HScroll {
+                x: root.marker-w + (root.pane-w + 1px) * 2;
+                width: root.pane-w;
+                content-w: root.max-chars-o * root.char-w + 4 * Theme.pad;
+                view-w: root.pane-w - root.gutter-w;
+                pos <=> root.hx-o;
+            }
+        }
+
+        // result caption
+        Rectangle {
+            height: 34px;
+            background: Theme.header-bg;
+            HorizontalLayout {
+                padding-left: root.marker-w + Theme.pad;
+                padding-right: Theme.pad;
+                spacing: 8px;
+                Text {
+                    text: root.result-label;
+                    color: Theme.text;
+                    font-size: Theme.font-size-small;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                if root.manual: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        background: MergeTheme.manual-badge-bg;
+                        border-radius: Theme.radius;
+                        width: badge.preferred-width + 12px;
+                        height: 18px;
+                        badge := Text {
+                            text: "MANUAL MODE: hunk buttons are disabled";
+                            color: GitTheme.merge-manual-badge-fg;
+                            font-size: Theme.font-size-small;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if !root.manual: Text {
+                    text: "read-only; double-click to edit by hand";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-size-small;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                Button {
+                    text: root.manual ? "Reset to hunks" : "Edit result manually";
+                    clicked => {
+                        if root.manual {
+                            root.reset-to-hunks();
+                        } else {
+                            root.start-manual();
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 2;
+            rlist := ListView {
+                width: parent.width;
+                height: parent.height;
+                visible: !root.manual;
+                for line[i] in root.result-rows: ResultRowItem {
+                    line: line;
+                    char-w: root.char-w;
+                    gutter-w: root.gutter-w;
+                    marker-w: root.marker-w;
+                    hx: root.hx-r;
+                    font: root.font;
+                    clicked(h) => {
+                        root.row-clicked(h);
+                    }
+                    dbl-clicked => {
+                        root.start-manual();
+                    }
+                }
+            }
+
+            if root.manual: TextEdit {
+                width: parent.width;
+                height: parent.height;
+                font-family: root.font;
+                font-size: Theme.font-size;
+                wrap: no-wrap;
+                text <=> root.result-text;
+                edited(t) => {
+                    root.result-edited(t);
+                }
+            }
+        }
+
+        if !root.manual: Rectangle {
+            height: 12px;
+            HScroll {
+                x: root.marker-w + root.gutter-w;
+                width: parent.width - self.x;
+                content-w: root.max-chars-r * root.char-w + 4 * Theme.pad;
+                view-w: parent.width - self.x;
+                pos <=> root.hx-r;
+            }
+        }
+    }
+}

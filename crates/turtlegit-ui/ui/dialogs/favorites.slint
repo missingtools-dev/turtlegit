@@ -1,0 +1,194 @@
+// Manage favourite directories (features/favorites.rs): list with nickname + path columns,
+// path / nickname fields bound to the selected row (or a new entry), Add / Update / Remove,
+// Move up / Move down, Close. All changes apply at once; the host validates and persists.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpTextField, DialogScope } from "fileop_parts.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct FavRow {
+    nickname: string,
+    path: string,
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+export component FavoritesDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <[FavRow]> rows;
+    /// Selected row, -1 = none (the fields then describe a new favourite).
+    in-out property <int> selected: -1;
+    in-out property <string> path-text;
+    in-out property <string> nick-text;
+    in property <string> error;
+    in property <string> info;
+    callback select(int);
+    callback add-clicked(string, string);
+    callback update-clicked(string, string);
+    callback remove-clicked();
+    callback move-clicked(bool);
+    callback close-clicked();
+
+    title: "Manage favorites";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 620px;
+    preferred-height: 440px;
+    min-width: 520px;
+    min-height: 380px;
+    always-on-top: true;
+
+    DialogScope {
+        cancel => { root.close-clicked(); }
+        confirm => { root.close-clicked(); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            Label { text: "Favorite directories (shown in the star menu of each pane):"; }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                VerticalLayout {
+                    // header
+                    Rectangle {
+                        height: Theme.row-height;
+                        background: Theme.header-bg;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 10px;
+                            Text {
+                                text: "Nickname";
+                                width: 160px;
+                                font-size: Theme.font-size;
+                                font-weight: 700;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "Path";
+                                horizontal-stretch: 1;
+                                font-size: Theme.font-size;
+                                font-weight: 700;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for r[i] in root.rows: Rectangle {
+                            height: Theme.row-height;
+                            background: i == root.selected ? Theme.cursor-bg
+                                : row-ta.has-hover ? Theme.surface-alt : transparent;
+                            row-ta := TouchArea { clicked => { root.select(i); } }
+                            HorizontalLayout {
+                                padding-left: Theme.pad;
+                                padding-right: Theme.pad;
+                                spacing: 10px;
+                                Text {
+                                    text: r.nickname;
+                                    width: 160px;
+                                    font-size: Theme.font-size;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: r.path;
+                                    horizontal-stretch: 1;
+                                    font-size: Theme.font-size;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Text {
+                    text: "No favorites yet.";
+                    font-size: Theme.font-size;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Path:"; min-width: 70px; }
+                OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.path-text;
+                    invalid: root.error != "";
+                    placeholder-text: "/absolute/path or ~/path";
+                    accepted(t) => {
+                        if root.selected >= 0 {
+                            root.update-clicked(root.path-text, root.nick-text);
+                        } else {
+                            root.add-clicked(root.path-text, root.nick-text);
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Nickname:"; min-width: 70px; }
+                OpTextField {
+                    text <=> root.nick-text;
+                    placeholder-text: "optional; the path is shown when empty";
+                    accepted(t) => {
+                        if root.selected >= 0 {
+                            root.update-clicked(root.path-text, root.nick-text);
+                        } else {
+                            root.add-clicked(root.path-text, root.nick-text);
+                        }
+                    }
+                }
+            }
+            Text {
+                text: root.error != "" ? root.error : root.info;
+                visible: self.text != "";
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                OpButton { text: "Add"; clicked => { root.add-clicked(root.path-text, root.nick-text); } }
+                OpButton {
+                    text: "Update";
+                    enabled: root.selected >= 0;
+                    clicked => { root.update-clicked(root.path-text, root.nick-text); }
+                }
+                OpButton {
+                    text: "Remove";
+                    enabled: root.selected >= 0;
+                    clicked => { root.remove-clicked(); }
+                }
+                OpButton {
+                    text: "Move up";
+                    enabled: root.selected > 0;
+                    clicked => { root.move-clicked(true); }
+                }
+                OpButton {
+                    text: "Move down";
+                    enabled: root.selected >= 0 && root.selected < root.rows.length - 1;
+                    clicked => { root.move-clicked(false); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                OpButton { text: "Close"; primary: true; clicked => { root.close-clicked(); } }
+            }
+        }
+    }
+}

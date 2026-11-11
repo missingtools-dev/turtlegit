@@ -1,0 +1,80 @@
+// Shared design tokens. Every widget and dialog uses these instead of literals,
+// so look and density stay consistent. ONE source of truth for light/dark:
+// Slint's `Palette.color-scheme`, which the std-widgets (Button, LineEdit, ...) also read.
+// It follows the system scheme unless `mode` is set from Rust (`theme.rs`: env var
+// TURTLEGIT_THEME, settings, action view.theme). Every window component has its own
+// Theme instance, so each window creation calls `theme::apply`.
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    /// 0 = follow the system, 1 = light, 2 = dark.
+    in property <int> mode: 0;
+    /// Move the keyboard focus like Tab (true) / Shift+Tab (false); wired per window in theme.rs.
+    /// Dialog buttons use it for the arrow keys.
+    callback move-focus(bool);
+    // `system` (0) never assigns Palette, so the std-widgets keep following the system scheme
+    // by their own default binding. An explicit light/dark assignment cannot be undone from
+    // here: switching back to `system` at runtime takes effect for new windows and after a restart.
+    changed mode => {
+        if (mode == 2) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if (mode == 1) {
+            Palette.color-scheme = ColorScheme.light;
+        }
+    }
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    // metrics (dense, file-manager style)
+    out property <length> row-height: 22px;
+    out property <length> header-height: 24px;
+    out property <length> font-size: 13px;
+    out property <length> font-size-small: 11px;
+    out property <length> pad: 6px;
+    out property <length> radius: 3px;
+    out property <string> mono-font: "DejaVu Sans Mono";
+
+    // surfaces and text
+    out property <color> bg: dark ? #1e1f22 : #f6f6f6;
+    out property <color> surface: dark ? #26282c : #ffffff;
+    out property <color> surface-alt: dark ? #2b2d31 : #f3f5f8;
+    out property <color> header-bg: dark ? #313338 : #e8eaee;
+    out property <color> border: dark ? #43464d : #c9ccd2;
+    out property <color> text: dark ? #e3e5e8 : #1c1d20;
+    out property <color> text-muted: dark ? #9a9ea6 : #6a6e76;
+
+    // interaction
+    out property <color> accent: #3584e4;
+    out property <color> cursor-bg: dark ? #3a4a63 : #cfe0f7;
+    out property <color> selection-bg: dark ? #2f5fa8 : #3584e4;
+    out property <color> selection-text: #ffffff;
+    /// Text/icons on accent or danger filled controls (same in both schemes).
+    out property <color> on-accent: #ffffff;
+    out property <color> accent-hover: #4a96ee;
+    out property <color> danger: #b3261e;
+    out property <color> danger-hover: #c0392b;
+    /// Administrator mode: strip above the file table, tint of the path bar, text on the strip.
+    out property <color> admin-bg: dark ? #a3281f : #c0392b;
+    out property <color> admin-bg-ended: dark ? #8a5a12 : #b8740a;
+    out property <color> admin-bg-wait: dark ? #2f5fa8 : #3584e4;
+    out property <color> admin-tint: dark ? #3d2321 : #fbe3e1;
+    out property <color> admin-text: #ffffff;
+    /// Dimming layer behind modal overlays and popup shadows.
+    out property <color> scrim: #00000088;
+    out property <color> shadow: #00000066;
+    out property <color> marked-text: dark ? #ffb454 : #8a1500;
+    /// Row tint for marked entries (readable in both schemes, independent of text colour).
+    out property <color> marked-bg: dark ? #4a3b1c : #ffe9a8;
+    /// Background of selected text in the viewer.
+    out property <color> text-select-bg: dark ? #3d5a8a : #b5d3f8;
+    out property <color> scrollbar-thumb: dark ? #8a8f99 : #7d828b;
+    out property <color> pane-active-border: accent;
+    out property <color> pane-inactive-border: border;
+
+    // diff
+    out property <color> diff-add-bg: dark ? #1f3a2a : #dff5e3;
+    out property <color> diff-del-bg: dark ? #4a2327 : #fbe0e2;
+    out property <color> diff-add-word-bg: dark ? #2d6a43 : #aee6ba;
+    out property <color> diff-del-word-bg: dark ? #84363d : #f4b4ba;
+    out property <color> diff-hunk-bg: dark ? #2a3140 : #e6edf8;
+    out property <color> diff-gutter-text: text-muted;
+}

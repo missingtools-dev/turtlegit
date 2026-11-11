@@ -1,0 +1,277 @@
+// Create branch / Create tag / Manage branches dialog. Driven by src/features/git_branch.rs.
+// mode: 0 branch, 1 tag, 2 manage (delete, rename, set upstream).
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { RefRow } from "../widgets/refpicker.slint";
+import { RevisionPicker } from "../widgets/revpicker.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope, TabStop } from "fileop_parts.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+import { ListView, TextEdit, ComboBox } from "std-widgets.slint";
+
+export struct BranchRow {
+    name: string,
+    detail: string,
+    current: bool,
+}
+
+component ModeTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 26px;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: root.active ? Theme.accent : Theme.border;
+    background: root.active ? Theme.cursor-bg : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    TabStop { activated => { root.clicked(); } }
+    ta := TouchArea { clicked => { root.clicked(); } }
+    Text {
+        text: root.text;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+export component BranchDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <int> mode: 0;
+    in property <string> current-text;
+    in-out property <string> ref-text;
+    in property <[RefRow]> ref-rows;
+    in property <string> rev-info;
+    in property <int> rev-info-kind;
+    in-out property <string> name;
+    in-out property <bool> switch-after: true;
+    in-out property <bool> track: true;
+    in property <bool> track-enabled: false;
+    in-out property <bool> annotated: false;
+    in-out property <string> message;
+    in-out property <bool> force-tag: false;
+    in property <string> error;
+    in property <bool> busy;
+    // manage mode
+    in property <[BranchRow]> branches;
+    in-out property <int> selected: -1;
+    in-out property <string> rename-text;
+    in property <[string]> upstreams;
+    in-out property <string> upstream-text;
+    in property <string> confirm-text;
+    /// Primary button of the confirmation card ("Delete" or "Delete anyway (-D)").
+    in property <string> confirm-primary: "Delete";
+    in property <string> info;
+    callback ref-edited(string);
+    callback ref-chosen(int);
+    callback find-clicked();
+    property <int> focus-tick: 0;
+    /// Put the keyboard cursor back into the revision field (after the search dialog).
+    public function focus-picker() {
+        root.focus-tick += 1;
+    }
+    callback name-edited(string);
+    callback mode-changed(int);
+    callback accepted();
+    callback cancelled();
+    callback select(int);
+    callback delete-clicked();
+    callback confirm-delete();
+    callback keep-branch();
+    callback rename-clicked(string);
+    callback upstream-clicked(string);
+
+    changed name => { root.name-edited(root.name); }
+
+    title: root.mode == 0 ? "Create branch" : root.mode == 1 ? "Create tag" : "Manage branches";
+    background: Theme.bg;
+    preferred-width: 560px;
+    preferred-height: 470px;
+    min-width: 480px;
+    min-height: 420px;
+    always-on-top: true;
+
+    changed mode => { if root.mode == 2 { fs.focus(); } }
+    // The delete confirmation is a ConfirmOverlay at the end of the window (it takes the keyboard).
+    property <bool> card: root.mode == 2 && root.confirm-text != "";
+
+    fs := DialogScope {
+        init => { if root.mode == 2 { self.focus(); } }
+        cancel => { if root.card { root.keep-branch(); } else { root.cancelled(); } }
+        confirm => { if root.card { root.confirm-delete(); } else { root.accepted(); } }
+        confirm-enabled: (root.mode != 2 || root.card) && !root.busy;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                ModeTab { text: "Branch"; active: root.mode == 0; clicked => { root.mode-changed(0); } }
+                ModeTab { text: "Tag"; active: root.mode == 1; clicked => { root.mode-changed(1); } }
+                ModeTab { text: "Manage branches"; active: root.mode == 2; clicked => { root.mode-changed(2); } }
+            }
+            Text {
+                text: "Current: " + root.current-text;
+                font-size: Theme.font-size;
+                color: Theme.text-muted;
+            }
+
+            if root.mode != 2: VerticalLayout {
+                spacing: 8px;
+                Label { text: root.mode == 0 ? "Branch name:" : "Tag name:"; }
+                OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.name;
+                    invalid: root.error != "";
+                    accepted(t) => { root.accepted(); }
+                }
+                Label { text: "Based on:"; }
+                RevisionPicker {
+                    focus-tick: root.focus-tick;
+                    text <=> root.ref-text;
+                    rows: root.ref-rows;
+                    placeholder: "HEAD, branch, tag or commit";
+                    info: root.rev-info;
+                    info-kind: root.rev-info-kind;
+                    edited(t) => { root.ref-edited(t); }
+                    chosen(r) => { root.ref-chosen(r); }
+                    find-clicked => { root.find-clicked(); }
+                    accepted(t) => { root.accepted(); }
+                }
+                if root.mode == 0: VerticalLayout {
+                    spacing: 6px;
+                    OpCheckBox {
+                        text: "Switch to the new branch after creation";
+                        checked <=> root.switch-after;
+                    }
+                    if root.track-enabled: OpCheckBox {
+                        text: "Track the start branch (set upstream)";
+                        checked <=> root.track;
+                    }
+                }
+                if root.mode == 1: VerticalLayout {
+                    spacing: 6px;
+                    OpCheckBox {
+                        text: "Annotated tag (with message)";
+                        checked <=> root.annotated;
+                    }
+                    if root.annotated: TextEdit {
+                        text <=> root.message;
+                        height: 72px;
+                        font-size: Theme.font-size;
+                    }
+                    OpCheckBox {
+                        text: "Force (move the tag if it exists)";
+                        checked <=> root.force-tag;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            if root.mode == 2: VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Label { text: "Local branches:"; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 110px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    ListView {
+                        for b[i] in root.branches: Rectangle {
+                            height: Theme.row-height;
+                            background: i == root.selected ? Theme.cursor-bg
+                                : row-ta.has-hover ? Theme.surface-alt : transparent;
+                            row-ta := TouchArea { clicked => { root.select(i); } }
+                            HorizontalLayout {
+                                padding-left: Theme.pad;
+                                padding-right: Theme.pad;
+                                spacing: 10px;
+                                Text {
+                                    text: (b.current ? "* " : "") + b.name;
+                                    font-size: Theme.font-size;
+                                    font-weight: b.current ? 700 : 400;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: b.detail;
+                                    font-size: Theme.font-size-small;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.selected >= 0: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { text: "Rename to:"; min-width: 80px; }
+                        OpTextField {
+                            text <=> root.rename-text;
+                            accepted(t) => { root.rename-clicked(t); }
+                        }
+                        OpButton { text: "Rename"; clicked => { root.rename-clicked(root.rename-text); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Label { text: "Upstream:"; min-width: 80px; }
+                        ComboBox {
+                            model: root.upstreams;
+                            current-value <=> root.upstream-text;
+                            horizontal-stretch: 1;
+                        }
+                        OpButton { text: "Set upstream"; clicked => { root.upstream-clicked(root.upstream-text); } }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        OpButton { text: "Delete branch"; danger: true; primary: true; clicked => { root.delete-clicked(); } }
+                    }
+                }
+            }
+
+            Text {
+                text: root.error != "" ? root.error : root.info;
+                visible: self.text != "";
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : GitTheme.success;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: root.mode == 2 ? "Close" : "Cancel"; clicked => { root.cancelled(); } }
+                if root.mode != 2: OpButton {
+                    text: root.mode == 0 ? "Create branch" : "Create tag";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.accepted(); }
+                }
+            }
+        }
+    }
+
+    if root.card: ConfirmOverlay {
+        width: root.width;
+        height: root.height;
+        title: "Delete branch";
+        text: root.confirm-text;
+        ok-label: root.confirm-primary;
+        ok-primary: true;
+        accepted => { root.confirm-delete(); }
+        cancelled => { root.keep-branch(); }
+    }
+}

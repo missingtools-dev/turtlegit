@@ -1,0 +1,258 @@
+// Progress of a running file operation, and its final summary.
+// Copy / move use the status window (`transfer: true`): title line with speed and time left,
+// From / To paths, one bar (one file) or two bars (several files), counters, Pause / Cancel /
+// Background. Delete keeps the single-bar view.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, DialogScope } from "fileop_parts.slint";
+
+/// One progress bar with the percentage at its right.
+component PercentBar inherits HorizontalLayout {
+    in property <float> fraction;
+    in property <string> percent;
+    spacing: 8px;
+    Rectangle {
+        height: 14px;
+        background: Theme.border;
+        border-radius: 7px;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.fraction, 0, 1);
+            background: Theme.accent;
+            border-radius: 7px;
+        }
+    }
+    Text {
+        text: root.percent;
+        width: 44px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        font-size: Theme.font-size;
+        color: Theme.text;
+    }
+}
+
+// One elided path line; hovering it shows the complete path in a box over the lines below.
+component PathLine inherits Rectangle {
+    in property <string> label;
+    in property <string> short;
+    in property <string> full;
+    height: txt.preferred-height;
+    txt := Text {
+        width: parent.width;
+        text: root.label + root.short;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        overflow: elide;
+    }
+    ta := TouchArea { }
+    if ta.has-hover && root.full != "" && root.full != root.short: Rectangle {
+        y: parent.height;
+        width: parent.width;
+        height: tip.preferred-height + 8px;
+        z: 10;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius;
+        tip := Text {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            text: root.full;
+            font-size: Theme.font-size-small;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component ProgressDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> caption: "Working";
+    /// Current file / folder.
+    in property <string> current;
+    /// 0..1, negative = unknown.
+    in property <float> fraction: -1;
+    /// "12 MiB of 300 MiB", "3 of 10 items".
+    in property <string> amount;
+    /// "45 MiB/s, 0:12 left".
+    in property <string> pace;
+    /// Operation finished: show `summary` (+ `failures`) instead of the live view.
+    in property <bool> finished: false;
+    in property <string> summary;
+    /// One failed item per line.
+    in property <string> failures;
+    in property <bool> failed: false;
+    /// Some items failed for lack of permission: offer to repeat the operation as administrator.
+    in property <bool> can-retry-admin: false;
+    /// Copy / move status window (instead of the single bar of the other operations).
+    in property <bool> transfer: false;
+    /// "Copy: 74.1 MiB/s, 5 s left".
+    in property <string> title-line;
+    in property <string> from-text;
+    in property <string> to-text;
+    in property <string> from-full;
+    in property <string> to-full;
+    /// Several files: a second bar for the whole operation.
+    in property <bool> multi: false;
+    in property <float> file-fraction;
+    in property <string> file-percent;
+    in property <float> total-fraction;
+    in property <string> total-percent;
+    /// "3 / 12" and "221.5 MiB / 1,080.6 MiB".
+    in property <string> files-text;
+    in property <string> bytes-text;
+    in property <bool> paused: false;
+    callback cancel-clicked();
+    callback pause-clicked();
+    callback background-clicked();
+    callback close-clicked();
+    callback retry-admin-clicked();
+
+    title: root.caption;
+    background: Theme.bg;
+    preferred-width: root.transfer ? 560px : 520px;
+    always-on-top: true;
+
+    DialogScope {
+        init => {
+            if !root.transfer || root.finished {
+                self.focus();
+            }
+        }
+        // Space toggles Pause when no button has the focus (a focused button uses Space itself).
+        extra-key(e) => {
+            if root.transfer && !root.finished && e.text == " " {
+                root.pause-clicked();
+                return true;
+            }
+            return false;
+        }
+        cancel => { if root.finished { root.close-clicked(); } else { root.cancel-clicked(); } }
+        confirm => { root.close-clicked(); }
+        confirm-enabled: root.finished;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            // ---- copy / move status window
+            if !root.finished && root.transfer: Text {
+                text: root.title-line;
+                font-size: Theme.font-size;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            if !root.finished && root.transfer: PathLine {
+                label: "From: ";
+                short: root.from-text;
+                full: root.from-full;
+            }
+            if !root.finished && root.transfer: PathLine {
+                label: "To: ";
+                short: root.to-text;
+                full: root.to-full;
+            }
+            if !root.finished && root.transfer: PercentBar {
+                height: 20px;
+                fraction: root.file-fraction;
+                percent: root.file-percent;
+            }
+            if !root.finished && root.transfer && root.multi: PercentBar {
+                height: 20px;
+                fraction: root.total-fraction;
+                percent: root.total-percent;
+            }
+            if !root.finished && root.transfer: HorizontalLayout {
+                Text {
+                    text: root.files-text;
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.bytes-text;
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                    horizontal-alignment: right;
+                }
+            }
+            // ---- other operations (delete)
+            if !root.finished && !root.transfer: Text {
+                text: root.current;
+                font-size: Theme.font-size;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if !root.finished && !root.transfer: Rectangle {
+                height: 12px;
+                background: Theme.border;
+                border-radius: 6px;
+                clip: true;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.fraction, 0, 1);
+                    background: Theme.accent;
+                    border-radius: 6px;
+                }
+            }
+            if !root.finished && !root.transfer: Text {
+                text: root.amount;
+                font-size: Theme.font-size;
+                color: Theme.text;
+            }
+            if !root.finished && !root.transfer: Text {
+                text: root.pace;
+                font-size: Theme.font-size-small;
+                color: Theme.text-muted;
+            }
+            // ---- result
+            if root.finished: Text {
+                text: root.summary;
+                font-size: Theme.font-size;
+                font-weight: 600;
+                color: root.failed ? Theme.marked-text : Theme.text;
+                wrap: word-wrap;
+            }
+            if root.finished && root.failures != "": Rectangle {
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                min-height: 80px;
+                max-height: 220px;
+                Flickable {
+                    content-height: ft.preferred-height + 2 * Theme.pad;
+                    ft := Text {
+                        x: Theme.pad;
+                        y: Theme.pad;
+                        width: parent.width - 2 * Theme.pad;
+                        text: root.failures;
+                        font-size: Theme.font-size;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if !root.finished && root.transfer: OpButton {
+                    text: root.paused ? "Resume" : "Pause";
+                    // The dialog opens with the focus on a button.
+                    init => { self.focus-button(); }
+                    clicked => { root.pause-clicked(); }
+                }
+                if !root.finished: OpButton { text: "Cancel"; clicked => { root.cancel-clicked(); } }
+                if !root.finished: OpButton {
+                    text: root.transfer ? "Background" : "Run in background";
+                    clicked => { root.background-clicked(); }
+                }
+                if root.finished && root.can-retry-admin: OpButton {
+                    text: "Retry as administrator";
+                    clicked => { root.retry-admin-clicked(); }
+                }
+                if root.finished: OpButton { text: "Close"; primary: true; clicked => { root.close-clicked(); } }
+            }
+        }
+    }
+}

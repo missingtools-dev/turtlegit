@@ -1,0 +1,543 @@
+// Repository settings window (git.settings). Driven by src/features/git_settings.rs.
+// Tabs: 0 General, 1 Remotes, 2 Branches, 3 Ignore, 4 Config, 5 Hooks, 6 Defaults (app-wide).
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, OpCheckBox, DialogScope, TabStop } from "fileop_parts.slint";
+import { ListView, TextEdit, ComboBox } from "std-widgets.slint";
+
+// Generic table / form row; the meaning of c1..c4 depends on the tab (see the Rust side).
+export struct SettingsRow {
+    c1: string,
+    c2: string,
+    c3: string,
+    c4: string,
+    hint: string,
+}
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 26px;
+    min-width: 70px;
+    preferred-width: tt.preferred-width + 24px;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: root.active ? Theme.accent : Theme.border;
+    background: root.active ? Theme.cursor-bg : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    TabStop { activated => { root.clicked(); } }
+    ta := TouchArea { clicked => { root.clicked(); } }
+    tt := Text {
+        text: root.text;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+component Muted inherits Text {
+    font-size: Theme.font-size-small;
+    color: Theme.text-muted;
+    wrap: word-wrap;
+}
+
+/// Single-line field that reports every edit (the shared OpTextField hides its input).
+component SField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback accepted(string);
+    height: 26px;
+    background: root.enabled ? Theme.surface : Theme.surface-alt;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    clip: true;
+    input := TextInput {
+        x: Theme.pad;
+        width: parent.width - 2 * Theme.pad;
+        height: parent.height;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        selection-background-color: Theme.selection-bg;
+        selection-foreground-color: Theme.selection-text;
+        vertical-alignment: center;
+        single-line: true;
+        wrap: no-wrap;
+        enabled: root.enabled;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+    if input.text == "": Text {
+        x: Theme.pad;
+        text: root.placeholder;
+        font-size: Theme.font-size;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    width: 62px;
+    height: 16px;
+    border-radius: 8px;
+    background: self.text == "local" ? Theme.accent
+        : self.text == "global" ? GitTheme.st-renamed
+        : self.text == "command" ? GitTheme.log-warning
+        : Theme.text-muted;
+    Text {
+        text: root.text;
+        font-size: 10px;
+        color: Theme.on-accent;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component RowList inherits Rectangle {
+    in property <[SettingsRow]> rows;
+    in property <int> selected: -1;
+    in property <bool> badge: false;
+    in property <string> h1;
+    in property <string> h2;
+    in property <string> h3;
+    in property <length> w1: 150px;
+    in property <length> w2: 250px;
+    callback select(int);
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius;
+    clip: true;
+    VerticalLayout {
+        Rectangle {
+            height: Theme.header-height;
+            background: Theme.header-bg;
+            HorizontalLayout {
+                padding-left: Theme.pad;
+                padding-right: Theme.pad;
+                spacing: 10px;
+                Text { text: root.h1; width: root.w1; font-size: Theme.font-size-small; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                Text { text: root.h2; width: root.w2; font-size: Theme.font-size-small; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                Text { text: root.h3; horizontal-stretch: 1; font-size: Theme.font-size-small; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+            }
+        }
+        ListView {
+            vertical-stretch: 1;
+            for r[i] in root.rows: Rectangle {
+                height: Theme.row-height + 2px;
+                background: i == root.selected ? Theme.cursor-bg
+                    : row-ta.has-hover ? Theme.surface-alt : transparent;
+                row-ta := TouchArea { clicked => { root.select(i); } }
+                HorizontalLayout {
+                    padding-left: Theme.pad;
+                    padding-right: Theme.pad;
+                    spacing: 10px;
+                    if root.badge: Rectangle {
+                        width: root.w1;
+                        Badge { text: r.c1; x: 0px; }
+                    }
+                    if !root.badge: Text {
+                        text: r.c1;
+                        width: root.w1;
+                        font-size: Theme.font-size;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: r.c2;
+                        width: root.w2;
+                        font-size: Theme.font-size;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: r.c3;
+                        horizontal-stretch: 1;
+                        font-size: Theme.font-size;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <int> tab: 0;
+    in property <string> repo-text;
+    in property <string> error;
+    in property <string> info;
+    in property <string> confirm-text;
+    in property <string> confirm-yes-text: "Yes";
+    in property <bool> busy;
+
+    // General
+    in property <[SettingsRow]> general;
+    in-out property <bool> global-scope: false;
+    in property <string> general-note;
+    callback general-edited(int, string);
+    callback save-general();
+    callback scope-changed(bool);
+
+    // Remotes
+    in property <[SettingsRow]> remotes;
+    in-out property <int> remote-sel: -1;
+    in-out property <string> rem-name;
+    in-out property <string> rem-fetch;
+    in-out property <string> rem-push;
+    callback remote-select(int);
+    callback remote-add();
+    callback remote-apply();
+    callback remote-remove();
+    callback remote-test();
+
+    // Branches
+    in property <[SettingsRow]> branches;
+    in-out property <int> branch-sel: -1;
+    in property <[string]> upstreams;
+    in-out property <string> upstream-text;
+    callback branch-select(int);
+    callback set-upstream();
+    callback unset-upstream();
+
+    // Ignore
+    in-out property <int> ignore-target: 0;
+    in-out property <string> ignore-text;
+    in property <string> ignore-path;
+    in property <string> global-ignore;
+    callback ignore-target-changed(int);
+    callback ignore-save();
+    callback ignore-reload();
+
+    // Config
+    in property <[SettingsRow]> config;
+    in-out property <int> cfg-sel: -1;
+    in-out property <string> cfg-key;
+    in-out property <string> cfg-value;
+    in-out property <bool> cfg-global: false;
+    in property <string> cfg-count;
+    callback cfg-search-edited(string);
+    callback cfg-select(int);
+    callback cfg-apply();
+    callback cfg-unset();
+
+    // Defaults (app-wide, not per repository)
+    in-out property <int> pull-mode;
+    callback pull-mode-changed(int);
+
+    // Hooks
+    in property <[SettingsRow]> hooks;
+    in property <string> hooks-dir;
+
+    callback confirm-yes();
+    callback confirm-no();
+    callback tab-changed(int);
+    callback dismiss();
+
+    title: "Repository settings";
+    background: Theme.bg;
+    preferred-width: 780px;
+    preferred-height: 560px;
+    min-width: 680px;
+    min-height: 480px;
+    always-on-top: true;
+
+    DialogScope {
+        // Initial focus on the window itself, so Esc works without a click first.
+        init => { self.focus(); }
+        cancel => { root.dismiss(); }
+        confirm-enabled: false;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                TabButton { text: "General"; active: root.tab == 0; clicked => { root.tab-changed(0); } }
+                TabButton { text: "Remotes"; active: root.tab == 1; clicked => { root.tab-changed(1); } }
+                TabButton { text: "Branches"; active: root.tab == 2; clicked => { root.tab-changed(2); } }
+                TabButton { text: "Ignore"; active: root.tab == 3; clicked => { root.tab-changed(3); } }
+                TabButton { text: "Config"; active: root.tab == 4; clicked => { root.tab-changed(4); } }
+                TabButton { text: "Hooks"; active: root.tab == 5; clicked => { root.tab-changed(5); } }
+                TabButton { text: "Defaults"; active: root.tab == 6; clicked => { root.tab-changed(6); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Muted { text: root.repo-text; wrap: no-wrap; overflow: elide; }
+
+            // ---------------- General ----------------
+            if root.tab == 0: VerticalLayout {
+                spacing: 6px;
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Edit values in:"; }
+                    TabButton { text: "Local (this repository)"; active: !root.global-scope; clicked => { root.scope-changed(false); } }
+                    TabButton { text: "Global (--global)"; active: root.global-scope; clicked => { root.scope-changed(true); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    ListView {
+                        for r[i] in root.general: Rectangle {
+                            height: 44px;
+                            VerticalLayout {
+                                padding: 4px;
+                                padding-left: Theme.pad;
+                                padding-right: Theme.pad;
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Label { text: r.c1; width: 140px; font-weight: 700; }
+                                    SField {
+                                        text: r.c2;
+                                        placeholder: r.hint;
+                                        edited(t) => { root.general-edited(i, t); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 148px;
+                                    Muted { text: r.c3; wrap: no-wrap; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.general-note != "": Text {
+                    text: root.general-note;
+                    font-size: Theme.font-size-small;
+                    color: GitTheme.log-warning;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    OpButton { text: "Save"; primary: true; enabled: !root.busy; clicked => { root.save-general(); } }
+                }
+            }
+
+            // ---------------- Remotes ----------------
+            if root.tab == 1: VerticalLayout {
+                spacing: 6px;
+                vertical-stretch: 1;
+                RowList {
+                    vertical-stretch: 1;
+                    min-height: 100px;
+                    rows: root.remotes;
+                    selected: root.remote-sel;
+                    h1: "Name";
+                    h2: "Fetch URL";
+                    h3: "Push URL";
+                    w1: 110px;
+                    w2: 280px;
+                    select(i) => { root.remote-select(i); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Name:"; width: 80px; }
+                    SField { text <=> root.rem-name; placeholder: "origin"; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Fetch URL:"; width: 80px; }
+                    SField { text <=> root.rem-fetch; placeholder: "https://host/user/repo.git or git@host:user/repo.git"; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Push URL:"; width: 80px; }
+                    SField { text <=> root.rem-push; placeholder: "same as fetch URL when empty"; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    OpButton { text: "Test connection"; enabled: root.remote-sel >= 0 && !root.busy; clicked => { root.remote-test(); } }
+                    OpButton { text: "Remove"; danger: true; primary: true; enabled: root.remote-sel >= 0 && !root.busy; clicked => { root.remote-remove(); } }
+                    OpButton { text: "Apply to selected"; enabled: root.remote-sel >= 0 && !root.busy; clicked => { root.remote-apply(); } }
+                    OpButton { text: "Add remote"; primary: true; enabled: !root.busy; clicked => { root.remote-add(); } }
+                }
+            }
+
+            // ---------------- Branches ----------------
+            if root.tab == 2: VerticalLayout {
+                spacing: 6px;
+                vertical-stretch: 1;
+                RowList {
+                    vertical-stretch: 1;
+                    min-height: 100px;
+                    rows: root.branches;
+                    selected: root.branch-sel;
+                    h1: "Branch";
+                    h2: "Upstream";
+                    h3: "Ahead / behind";
+                    w1: 200px;
+                    w2: 200px;
+                    select(i) => { root.branch-select(i); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Upstream:"; width: 80px; }
+                    ComboBox {
+                        model: root.upstreams;
+                        current-value <=> root.upstream-text;
+                        enabled: root.branch-sel >= 0;
+                        horizontal-stretch: 1;
+                    }
+                    OpButton { text: "Set upstream"; primary: true; enabled: root.branch-sel >= 0 && !root.busy; clicked => { root.set-upstream(); } }
+                    OpButton { text: "Unset upstream"; enabled: root.branch-sel >= 0 && !root.busy; clicked => { root.unset-upstream(); } }
+                }
+            }
+
+            // ---------------- Ignore ----------------
+            if root.tab == 3: VerticalLayout {
+                spacing: 6px;
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    TabButton { text: ".gitignore (shared)"; active: root.ignore-target == 0; clicked => { root.ignore-target-changed(0); } }
+                    TabButton { text: ".git/info/exclude (this clone only)"; active: root.ignore-target == 1; clicked => { root.ignore-target-changed(1); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Muted { text: root.ignore-path; wrap: no-wrap; overflow: elide; }
+                TextEdit {
+                    text <=> root.ignore-text;
+                    vertical-stretch: 1;
+                    font-size: Theme.font-size;
+                }
+                Muted { text: "Global ignore file (core.excludesFile): " + root.global-ignore; wrap: no-wrap; overflow: elide; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    OpButton { text: "Reload"; enabled: !root.busy; clicked => { root.ignore-reload(); } }
+                    OpButton { text: "Save"; primary: true; enabled: !root.busy; clicked => { root.ignore-save(); } }
+                }
+            }
+
+            // ---------------- Config ----------------
+            if root.tab == 4: VerticalLayout {
+                spacing: 6px;
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Search:"; }
+                    SField { placeholder: "key, value or file"; edited(t) => { root.cfg-search-edited(t); } }
+                    Muted { text: root.cfg-count; wrap: no-wrap; vertical-alignment: center; }
+                }
+                RowList {
+                    vertical-stretch: 1;
+                    min-height: 100px;
+                    rows: root.config;
+                    selected: root.cfg-sel;
+                    badge: true;
+                    h1: "Scope";
+                    h2: "Key";
+                    h3: "Value";
+                    w1: 62px;
+                    w2: 240px;
+                    select(i) => { root.cfg-select(i); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Key:"; width: 50px; }
+                    SField { text <=> root.cfg-key; placeholder: "section.name, e.g. alias.co"; horizontal-stretch: 1; }
+                    Label { text: "Value:"; }
+                    SField { text <=> root.cfg-value; placeholder: "value"; horizontal-stretch: 2; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Label { text: "Scope:"; width: 50px; }
+                    TabButton { text: "Local"; active: !root.cfg-global; clicked => { root.cfg-global = false; } }
+                    TabButton { text: "Global"; active: root.cfg-global; clicked => { root.cfg-global = true; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    OpButton { text: "Unset"; danger: true; primary: true; enabled: root.cfg-key != "" && !root.busy; clicked => { root.cfg-unset(); } }
+                    OpButton { text: "Set / add"; primary: true; enabled: !root.busy; clicked => { root.cfg-apply(); } }
+                }
+            }
+
+            // ---------------- Hooks ----------------
+            if root.tab == 5: VerticalLayout {
+                spacing: 6px;
+                vertical-stretch: 1;
+                Muted { text: "Active hooks in " + root.hooks-dir + " (executable files, samples are not listed). Read-only."; }
+                RowList {
+                    vertical-stretch: 1;
+                    rows: root.hooks;
+                    h1: "Hook";
+                    h2: "";
+                    h3: "Path";
+                    w1: 180px;
+                    w2: 0px;
+                }
+            }
+
+            // ---------------- Defaults ----------------
+            if root.tab == 6: VerticalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                alignment: start;
+                Muted { text: "These defaults apply to every repository."; }
+                Label { text: "Default for Git Pull"; font-weight: 700; }
+                ComboBox {
+                    model: ["Merge", "Rebase local commits", "Fast-forward only (fail if diverged)"];
+                    current-index: root.pull-mode;
+                    selected(v) => {
+                        root.pull-mode = self.current-index;
+                        root.pull-mode-changed(self.current-index);
+                    }
+                }
+                Muted { text: "The Pull dialog starts with this mode; you can still change it for a single pull."; }
+            }
+
+            if root.confirm-text != "": Rectangle {
+                background: Theme.surface-alt;
+                border-width: 1px;
+                border-color: GitTheme.failure;
+                border-radius: Theme.radius;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: root.confirm-text;
+                        font-size: Theme.font-size;
+                        color: GitTheme.failure;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        OpButton { text: "Cancel"; clicked => { root.confirm-no(); } }
+                        OpButton { text: root.confirm-yes-text; danger: true; primary: true; clicked => { root.confirm-yes(); } }
+                    }
+                }
+            }
+            Text {
+                text: root.error != "" ? root.error : root.info;
+                visible: self.text != "";
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : GitTheme.success;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                OpButton { text: "Close"; clicked => { root.dismiss(); } }
+            }
+        }
+    }
+}

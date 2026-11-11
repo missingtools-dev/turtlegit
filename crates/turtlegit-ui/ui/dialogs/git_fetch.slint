@@ -1,0 +1,99 @@
+// "Fetch" dialog (src/features/git_fetch.rs, action git.fetch).
+import { ComboBox } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpCheckBox, OpTextField, DialogScope } from "fileop_parts.slint";
+
+component Label inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-size-small;
+}
+
+export component GitFetchDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <[string]> remotes;
+    in-out property <string> remote;
+    in-out property <bool> all-remotes: false;
+    in-out property <string> refspec;
+    in-out property <bool> prune: false;
+    /// 0 default, 1 all tags, 2 no tags.
+    in-out property <int> tags-mode: 0;
+    in property <string> info;
+    in property <string> error;
+    in property <bool> can-run: true;
+    callback changed();
+    callback fetch();
+    callback cancel();
+
+    title: "Git Fetch";
+    preferred-width: 500px;
+    preferred-height: 330px;
+    min-width: 400px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        init => { refspec-input.focus-input(); }
+        cancel => { root.cancel(); }
+        confirm => { root.fetch(); }
+        confirm-enabled: root.can-run;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            Text {
+                text: root.info;
+                color: Theme.text;
+                wrap: word-wrap;
+                font-weight: 700;
+            }
+            Label { text: "Remote"; }
+            ComboBox {
+                model: root.remotes;
+                current-value <=> root.remote;
+                enabled: !root.all-remotes && root.remotes.length > 0;
+                selected(v) => { root.changed(); }
+            }
+            OpCheckBox {
+                text: "Fetch from all remotes";
+                checked <=> root.all-remotes;
+                toggled => { root.changed(); }
+            }
+            Label { text: "Branch or refspec (optional, single remote only)"; }
+            refspec-input := OpTextField {
+                text <=> root.refspec;
+                enabled: !root.all-remotes;
+                placeholder-text: "everything configured for the remote";
+                edited(t) => { root.changed(); }
+                accepted(t) => { if root.can-run { root.fetch(); } }
+            }
+            Label { text: "Tags"; }
+            ComboBox {
+                model: ["Tags of fetched history (default)", "Fetch all tags", "No tags"];
+                current-index <=> root.tags-mode;
+            }
+            OpCheckBox {
+                text: "Prune: remove local copies of branches deleted on the remote";
+                checked <=> root.prune;
+            }
+            Text {
+                text: root.error == "" ? " " : root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                OpButton {
+                    text: "Fetch";
+                    primary: true;
+                    enabled: root.can-run;
+                    clicked => { root.fetch(); }
+                }
+            }
+        }
+    }
+}

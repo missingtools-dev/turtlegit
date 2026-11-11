@@ -1,0 +1,147 @@
+// Context menu overlay (step 1.10). Covers the whole window: a click outside
+// closes it. Pure presentation; the host (panes.rs) builds the items from the
+// ContextMenuRegistry (see src/menuview.rs) and invokes the chosen action.
+//
+// Items: kind 0 = entry, 1 = separator, 2 = submenu (one level is shown).
+// `index` is the host's handle: action slot for entries, submenu slot for submenus.
+import { Theme } from "theme.slint";
+
+export struct MenuItemData {
+    label: string,
+    shortcut: string,
+    enabled: bool,
+    kind: int,
+    index: int,
+}
+
+component MenuItemRow inherits Rectangle {
+    in property <MenuItemData> item;
+    in property <bool> open: false;
+    callback activated();
+    callback hovered();
+    height: root.item.kind == 1 ? 7px : 24px;
+    if root.item.kind == 1: Rectangle {
+        x: 6px;
+        y: 3px;
+        width: parent.width - 12px;
+        height: 1px;
+        background: Theme.border;
+    }
+    if root.item.kind != 1: Rectangle {
+        x: 2px;
+        width: parent.width - 4px;
+        border-radius: 2px;
+        background: ((ta.has-hover && root.item.enabled) || root.open) ? Theme.cursor-bg : transparent;
+        // The label takes what the shortcut text (or the submenu arrow) leaves; only the label
+        // is elided, so a long entry with a shortcut ("Git Create repository here...") fits.
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 12px;
+            Text {
+                text: root.item.label;
+                font-size: Theme.font-size;
+                color: root.item.enabled ? Theme.text : Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.item.kind == 2 ? "›" : root.item.shortcut;
+                font-size: root.item.kind == 2 ? 16px : Theme.font-size-small;
+                color: Theme.text-muted;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+        }
+        ta := TouchArea {
+            changed has-hover => { if (self.has-hover) { root.hovered(); } }
+            clicked => {
+                if (root.item.enabled && root.item.kind == 0) { root.activated(); }
+            }
+        }
+    }
+}
+
+component MenuPanel inherits Rectangle {
+    in property <[MenuItemData]> items;
+    in property <int> open-index: -1;
+    callback activated(int);
+    callback hovered(int, length);
+    width: 320px;
+    height: lay.preferred-height + 6px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: Theme.shadow;
+    drop-shadow-offset-y: 2px;
+    lay := VerticalLayout {
+        padding: 3px;
+        for item[i] in root.items: MenuItemRow {
+            item: item;
+            open: root.open-index == i;
+            activated => { root.activated(item.index); }
+            hovered => { root.hovered(i, self.y); }
+        }
+    }
+}
+
+export component ContextMenuOverlay inherits Rectangle {
+    in property <[MenuItemData]> items;
+    in property <[MenuItemData]> sub-items;
+    /// Position of the click in window coordinates.
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    callback activated(int);
+    /// A submenu entry was hovered; the host fills `sub-items` for its `index`.
+    callback submenu-opened(int);
+    callback dismissed();
+
+    property <int> sub-row: -1;
+    property <length> sub-y: 0;
+    property <length> menu-x: max(2px, min(root.anchor-x, root.width - main.width - 4px));
+    property <length> menu-y: max(2px, min(root.anchor-y, root.height - main.height - 4px));
+    property <bool> sub-left: root.menu-x + main.width + 320px > root.width;
+
+    background: transparent;
+
+    public function focus-menu() { fs.focus(); }
+
+    fs := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.dismissed(); return accept; }
+            return accept;
+        }
+    }
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.dismissed(); }
+        }
+    }
+    main := MenuPanel {
+        x: root.menu-x;
+        y: root.menu-y;
+        items: root.items;
+        open-index: root.sub-row;
+        activated(i) => { root.activated(i); }
+        hovered(row, y) => {
+            if (root.items[row].kind == 2) {
+                root.sub-row = row;
+                root.sub-y = y;
+                root.submenu-opened(root.items[row].index);
+            } else {
+                root.sub-row = -1;
+            }
+        }
+    }
+    if root.sub-row >= 0 && root.sub-items.length > 0: MenuPanel {
+        x: root.sub-left ? root.menu-x - self.width + 2px : root.menu-x + main.width - 2px;
+        y: min(root.menu-y + root.sub-y, root.height - self.height - 4px);
+        items: root.sub-items;
+        activated(i) => { root.activated(i); }
+    }
+}
