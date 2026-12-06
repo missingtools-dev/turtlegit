@@ -14,12 +14,14 @@ use turtlegit_core::tasks::TaskRunner;
 
 mod adminhub;
 mod app;
+mod dialog_menu;
 mod dialogs;
 mod features;
 mod keys;
 mod menuview;
 mod pane;
 mod panes;
+mod sftphub;
 mod theme;
 mod widgets;
 

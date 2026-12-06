@@ -234,6 +234,24 @@ fn spawn<T: Send + 'static>(
 /// Open the log window of the repository at `root`. `scope` (repository-relative) limits the
 /// history to those paths; `follow` follows renames (single file).
 pub fn open_log(app: &AppHandle, root: &Path, scope: Vec<PathBuf>, follow: bool) {
+    open_session(app, root, scope, follow);
+}
+
+/// Open the log of all branches with `hash` selected (the revision graph's "Show in log").
+pub fn open_log_at(app: &AppHandle, root: &Path, hash: &str) {
+    let Some(win) = crate::theme::themed(GitLogWindow::new())
+        .map_err(|e| app.set_status(format!("Cannot open log window: {e}")))
+        .ok()
+    else {
+        return;
+    };
+    win.set_all_branches(true);
+    if let Some(s) = start_session(app, root, Vec::new(), false, win) {
+        s.st.borrow_mut().jump = Some(hash.to_string());
+    }
+}
+
+fn open_session(app: &AppHandle, root: &Path, scope: Vec<PathBuf>, follow: bool) {
     let win = match crate::theme::themed(GitLogWindow::new()) {
         Ok(w) => w,
         Err(e) => {
@@ -241,6 +259,16 @@ pub fn open_log(app: &AppHandle, root: &Path, scope: Vec<PathBuf>, follow: bool)
             return;
         }
     };
+    start_session(app, root, scope, follow, win);
+}
+
+fn start_session(
+    app: &AppHandle,
+    root: &Path,
+    scope: Vec<PathBuf>,
+    follow: bool,
+    win: GitLogWindow,
+) -> Option<Rc<Session>> {
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -290,6 +318,7 @@ pub fn open_log(app: &AppHandle, root: &Path, scope: Vec<PathBuf>, follow: bool)
     }
     load_refs(&s);
     reload(&s);
+    Some(s)
 }
 
 fn close(s: &Rc<Session>) {

@@ -261,6 +261,9 @@ impl PaneController {
             }
         }
         let text = match self.state.source.session() {
+            // a server's free space is not asked for here (the UI thread must never wait on
+            // the network)
+            _ if self.state.is_remote() => String::new(),
             Some(s) if s.is_alive() => s
                 .disk_space(dir)
                 .map(|(free, total)| {

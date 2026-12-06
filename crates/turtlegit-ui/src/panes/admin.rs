@@ -143,6 +143,10 @@ impl Ui {
         {
             return (format!("{WAITING_TEXT}  (click or Esc to cancel)"), 3);
         }
+        if st.source.is_remote() {
+            drop(i);
+            return self.remote_banner(side).unwrap_or_default();
+        }
         match banner_state(&st.source) {
             1 => (MARKER_TEXT.to_owned(), 1),
             2 => (ENDED_TEXT.to_owned(), 2),
@@ -157,6 +161,8 @@ impl Ui {
             let s = i.pane(side).state.source.session().cloned();
             self.app.admin.set(side, s);
         }
+        drop(i);
+        self.sync_sftp_hub();
     }
 
     /// Show the hint about the missing polkit/pkexec once per run.
@@ -403,7 +409,7 @@ impl Ui {
     }
 
     /// A reveal requested for a pane is applied once the reload that follows the operation arrived.
-    fn keep_pending_reveal(&self, side: PaneSide) {
+    pub(super) fn keep_pending_reveal(&self, side: PaneSide) {
         if let Some((s, path)) = self.app.take_pending_reveal() {
             let found = {
                 let mut i = self.inner.borrow_mut();
@@ -491,6 +497,8 @@ impl Ui {
         match kind {
             1 => self.leave_admin(side),
             2 => self.admin_reload(side, true),
+            4 => self.disconnect_remote(side),
+            5 => self.reconnect_remote(side),
             3 => {
                 self.cancel_admin_jobs(side);
             }

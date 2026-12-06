@@ -3,11 +3,16 @@ import { TableColumn, TableRow, TableKey, ColumnAlign } from "widgets/table.slin
 import { Theme } from "widgets/theme.slint";
 import { Button } from "std-widgets.slint";
 export { ViewerWindow, ViewerRow } from "dialogs/viewer.slint";
-export { EditorSettingsDialog } from "dialogs/editor_settings.slint";
+export { OptionsDialog } from "dialogs/options.slint";
+
 export { PropertiesDialog } from "dialogs/properties.slint";
-export { AppearanceDialog } from "dialogs/appearance.slint";
 export { FavoritesDialog, FavRow } from "dialogs/favorites.slint";
+export { ConnectDialog, ConnRow } from "dialogs/connect.slint";
 export { ChecksumDialog } from "dialogs/checksum.slint";
+export { SearchDialog, SearchRow } from "dialogs/search.slint";
+export { MultiRenameDialog, RenameRow } from "dialogs/multirename.slint";
+export { CompareDirsDialog, CmpRow } from "dialogs/dircompare.slint";
+export { ArchiveDialog, ArchiveRow, PackDialog } from "dialogs/archive.slint";
 export { GitProgressDialog, LogRow } from "dialogs/git_progress.slint";
 export { AskpassDialog } from "dialogs/askpass.slint";
 export { GitInitDialog } from "dialogs/git_init.slint";
@@ -31,6 +36,7 @@ import { ConfirmOverlay } from "dialogs/git_confirm.slint";
 export { GitCommitDialog } from "dialogs/git_commit.slint";
 export { GitRevertDialog } from "dialogs/git_revert.slint";
 export { GitLogWindow, CommitRow, RefBadge, ChangeRow, ParentLink } from "dialogs/git_log.slint";
+export { GitRevGraphWindow, GBox, GLine, GPath, GSeg, GLabel, FollowRow } from "dialogs/git_revgraph.slint";
 export { GitDiffWindow } from "dialogs/git_diff.slint";
 export { CommitSearchDialog, HitRow } from "dialogs/git_commit_search.slint";
 export { GitDiffPreviewWindow, DiffLine, DiffRange } from "dialogs/git_diff_preview.slint";
@@ -193,6 +199,7 @@ export component MainWindow inherits Window {
     callback prompt-cancelled();
     /// Right click in a pane: (side, row or -1, x, y).
     callback context-requested(int, int, length, length);
+    callback rows-marked(int, int, int, bool);
     callback menu-activated(int);
     callback menu-submenu(int);
     callback menu-dismissed();
@@ -212,15 +219,23 @@ export component MainWindow inherits Window {
     public function begin-path-edit(side: int) {
         if (side == 0) { left.begin-path-edit(); } else { right.begin-path-edit(); }
     }
-    /// Open menu bar menu `i` (Files, Mark, Commands, Git, Settings) below its button,
+    /// Open menu bar menu `i` (Files, Mark, Commands, Show, Git, Settings) below its button,
     /// as if it had been clicked (used by F9).
     public function open-menubar(i: int) {
         if (i == 0) { root.menubar-clicked(0, b0.absolute-position.x, b0.absolute-position.y + b0.height); }
         else if (i == 1) { root.menubar-clicked(1, b1.absolute-position.x, b1.absolute-position.y + b1.height); }
         else if (i == 2) { root.menubar-clicked(2, b2.absolute-position.x, b2.absolute-position.y + b2.height); }
         else if (i == 3) { root.menubar-clicked(3, b3.absolute-position.x, b3.absolute-position.y + b3.height); }
-        else { root.menubar-clicked(4, b4.absolute-position.x, b4.absolute-position.y + b4.height); }
+        else if (i == 4) { root.menubar-clicked(4, b4.absolute-position.x, b4.absolute-position.y + b4.height); }
+        else { root.menubar-clicked(5, b5.absolute-position.x, b5.absolute-position.y + b5.height); }
     }
+    /// Rust hands the text over; copied through a hidden TextInput (no direct clipboard API).
+    public function copy-to-clipboard(text: string) {
+        clipper.text = text;
+        clipper.select-all();
+        clipper.copy();
+    }
+    clipper := TextInput { visible: false; width: 0px; height: 0px; }
     public function focus-command() {
         cmd-input.focus();
         cmd-input.select-all();
@@ -269,8 +284,9 @@ export component MainWindow inherits Window {
                 b0 := MenuBarButton { text: "Files"; clicked(x, y) => { root.menubar-clicked(0, x, y); } }
                 b1 := MenuBarButton { text: "Mark"; clicked(x, y) => { root.menubar-clicked(1, x, y); } }
                 b2 := MenuBarButton { text: "Commands"; clicked(x, y) => { root.menubar-clicked(2, x, y); } }
-                b3 := MenuBarButton { text: "Git"; clicked(x, y) => { root.menubar-clicked(3, x, y); } }
-                b4 := MenuBarButton { text: "Settings"; clicked(x, y) => { root.menubar-clicked(4, x, y); } }
+                b3 := MenuBarButton { text: "Show"; clicked(x, y) => { root.menubar-clicked(3, x, y); } }
+                b4 := MenuBarButton { text: "Git"; clicked(x, y) => { root.menubar-clicked(4, x, y); } }
+                b5 := MenuBarButton { text: "Settings"; clicked(x, y) => { root.menubar-clicked(5, x, y); } }
             }
             // thin line under the bar
             Rectangle {
@@ -323,6 +339,7 @@ export component MainWindow inherits Window {
                 key-text(t, c, a, s) => { return root.key-text(0, t, c, a, s); }
                 path-submitted(t) => { return root.path-submitted(0, t); }
                 context-requested(r, x, y) => { root.context-requested(0, r, x, y); }
+                rows-marked(a, b, u) => { root.rows-marked(0, a, b, u); }
                 edit-accepted(r, t) => { root.rename-accepted(0, r, t); }
                 edit-cancelled(r) => { root.rename-cancelled(0, r); }
                 branch-clicked => { root.branch-clicked(0); }
@@ -362,6 +379,7 @@ export component MainWindow inherits Window {
                 key-text(t, c, a, s) => { return root.key-text(1, t, c, a, s); }
                 path-submitted(t) => { return root.path-submitted(1, t); }
                 context-requested(r, x, y) => { root.context-requested(1, r, x, y); }
+                rows-marked(a, b, u) => { root.rows-marked(1, a, b, u); }
                 edit-accepted(r, t) => { root.rename-accepted(1, r, t); }
                 edit-cancelled(r) => { root.rename-cancelled(1, r); }
                 branch-clicked => { root.branch-clicked(1); }

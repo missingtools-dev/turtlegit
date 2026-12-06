@@ -35,6 +35,8 @@ pub mod remote;
 pub mod repo;
 pub mod repo_settings;
 pub mod revert;
+pub mod revgraph;
+pub mod revgraph_view;
 pub mod stash;
 pub mod status;
 pub mod status_service;

@@ -229,11 +229,24 @@ export component Table inherits Rectangle {
     in property <bool> sort-ascending: true;
     out property <int> page-size: max(1, floor(list.visible-height / Theme.row-height));
     out property <bool> has-focus: fs.has-focus;
+    // right button: a press that stays on its row opens the context menu on release, a press
+    // that moves over other rows marks the rows passed (no menu)
+    property <int> rd-start: -1;
+    property <int> rd-last: -1;
+    property <int> rd-cur: -1;
+    property <bool> rd-moved: false;
+    property <bool> rd-unmark: false;
+    function row-at(start: int, dy: length) -> int {
+        return max(0, min(root.rows.length - 1, start + floor(dy / Theme.row-height)));
+    }
 
     callback row-clicked(int, bool, bool);
     callback row-double-clicked(int);
     callback row-middle-clicked(int);
     callback context-requested(int, length, length);
+    /// Right button held and dragged over rows: mark rows from..=to, or unmark them (bool) when the drag
+    /// started on a marked row; the cursor moves to `to`.
+    callback rows-marked(int, int, bool);
     callback sort-requested(int);
     callback column-resized(int, length);
     callback key-intent(TableKey, bool, bool);
@@ -498,10 +511,27 @@ export component Table inherits Rectangle {
                                         if (e.button == PointerEventButton.left) {
                                             root.row-clicked(i, e.modifiers.control, e.modifiers.shift);
                                         } else if (e.button == PointerEventButton.right) {
-                                            root.context-requested(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                                            root.rd-start = i;
+                                            root.rd-last = i;
+                                            root.rd-moved = false;
+                                            root.rd-unmark = row.marked;
                                         } else if (e.button == PointerEventButton.middle) {
                                             root.row-middle-clicked(i);
                                         }
+                                    } else if (e.kind == PointerEventKind.move && root.rd-start == i) {
+                                        root.rd-cur = root.row-at(i, self.mouse-y);
+                                        if (root.rd-cur != root.rd-last) {
+                                            root.rows-marked(root.rd-last, root.rd-cur, root.rd-unmark);
+                                            root.rd-moved = true;
+                                            root.rd-last = root.rd-cur;
+                                        }
+                                    } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right && root.rd-start == i) {
+                                        root.rd-start = -1;
+                                        if (!root.rd-moved) {
+                                            root.context-requested(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                                        }
+                                    } else if (e.kind == PointerEventKind.cancel && root.rd-start == i) {
+                                        root.rd-start = -1;
                                     }
                                 }
                                 double-clicked => { root.row-double-clicked(i); }
@@ -518,9 +548,8 @@ export component Table inherits Rectangle {
                         if (e.kind == PointerEventKind.down) {
                             fs.focus();
                             root.focus-requested();
-                            if (e.button == PointerEventButton.right) {
-                                root.context-requested(-1, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
-                            }
+                        } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                            root.context-requested(-1, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
                         }
                     }
                 }

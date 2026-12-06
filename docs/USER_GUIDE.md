@@ -15,7 +15,7 @@ a destination (copy, move, clone, ...) use the **other** pane's folder as the ta
   application), Backspace goes to the parent. The path bar can be edited to jump anywhere. Back and
   forward step through the pane's history (200 entries).
 - **Sort** by clicking a column header (name, extension, size, modified); a second click reverses.
-  "Show hidden files" (Ctrl+H, Commands menu, Settings) is one global setting for every pane, tab and administrator tab; the Commands menu entry names the action a click performs ("Show hidden files" / "Don't show hidden files"). Sort order, hidden-file state, both folders and the window
+  "Show hidden files" (Ctrl+H, Show menu, Settings) is one global setting for every pane, tab and administrator tab; the Show menu entry names the action a click performs ("Show hidden files" / "Don't show hidden files"). Sort order, hidden-file state, both folders and the window
   size are saved to `~/.config/turtlegit/settings.toml` when you quit and restored at the next start.
 - **Swap panes** exchanges the two folders; "open this folder in the other pane" (Ctrl+O) mirrors the active one.
   **Ctrl+Right** in the left pane (**Ctrl+Left** in the right pane) shows the folder under the cursor in the
@@ -42,7 +42,7 @@ shortened in the middle); hover it to see the full path.
 Everything that uses "the folder of the pane" (git actions, the command line, copy/move target = the
 other pane's active tab, the branch badge and free space) follows the active tab. All open tabs and
 the active one of each pane are saved at quit and restored at the next start; tabs whose folder no
-longer exists are dropped. The Commands menu also lists New/Close/Next/Previous tab and Move tab left/right. The order of the tabs is saved too.
+longer exists are dropped. The Show menu also lists New/Close/Next/Previous tab and Move tab left/right. The order of the tabs is saved too.
 
 **File icons.** Files show the icon your desktop uses for their type (TXT, MD, SH, PY, JPG, PDF, ...).
 The type comes from the shared MIME database (`/usr/share/mime`), the icon from the current icon
@@ -64,6 +64,11 @@ Every action works on the **marked** files; if nothing is marked it works on the
 - Select by pattern / deselect by pattern open a small prompt that takes shell-style patterns such as
   `*.rs`. There is also invert selection and select all / deselect all.
 - Shift with the movement keys extends a range.
+- **Right button:** press and release on an item opens its context menu (on release, not on press). Press and
+  **drag over other items** marks every item passed, like Space on each, and opens no menu. Starting on an unmarked
+  item only adds marks (already marked items stay marked); starting on a marked item **unmarks** the items passed
+  and never marks new ones. With items marked, a
+  right click on a marked item opens the menu for all marked items.
 
 ## 3. Copy, move, delete, rename, create
 
@@ -101,7 +106,7 @@ Every action works on the **marked** files; if nothing is marked it works on the
     when TurtleGIT runs as administrator (root), the source's owner and group; an ordinary user cannot give
     files away, so the owner is simply not changed (no error). Unticked, the new items get the source's
     permissions minus your umask, without special bits. The box starts from the default in Settings >
-    Integration ("Keep owner and permissions when copying or moving (default)", saved at once); a change in
+    Options > File operations ("Keep owner and permissions when copying or moving (default)", saved at once); a change in
     the dialog applies to that one operation. Ctrl+V uses the default. Folders get their attributes after
     their contents are copied; a folder that already exists at the target keeps its own.
   - A move inside one filesystem is a rename and instant (owner and permissions stay; the option is ignored). Across filesystems it copies first and deletes
@@ -121,7 +126,7 @@ Every action works on the **marked** files; if nothing is marked it works on the
   separate action and always asks for confirmation.
 - **Rename (F2)** edits the name in place in the table; it refuses to replace an existing item.
 - **New folder (F7)** and **New file** ask for a name.
-- **Properties** opens the built-in dialog by default. Settings > Integration can switch to the
+- **Properties** opens the built-in dialog by default. Settings > Options > File operations can switch to the
   desktop's own properties window (Dolphin, Nautilus...); the built-in dialog then opens only if that
   fails. The built-in dialog shows name, type, size (folders are measured in the background), times,
   owner/group and a permission grid with an octal field. Times in the built-in dialog are shown in
@@ -157,6 +162,87 @@ Every action works on the **marked** files; if nothing is marked it works on the
   accepts no drops from any application (the Files app cannot drop there either); Ubuntu GNOME, KDE
   Plasma and Cinnamon desktops do.
 
+## 3a. Search, multi-rename, compare directories, archives
+
+**Search files (Alt+F7, Files menu).** Looks in a folder and its subfolders for names and, optionally, for
+text inside the files. The name is a shell pattern (`*.rs`, `report?.txt`; a name without wildcards means
+"contains") or, with *Regular expression*, a regex; *Contains* searches file contents (binary files are
+skipped). Options: case sensitive, hidden files and folders, subfolders. Hits appear while the search runs; right-click a hit for the same context menu as in a pane (open, copy, delete, properties, pack...);
+*Stop* (or Esc) ends it. Enter or a double click closes the window and shows the file in the pane you came from.
+
+**Multi-rename (Ctrl+M).** Renames the marked files (or the one under the cursor) with a live preview.
+Masks: `[N]` name, `[E]` extension, `[Nx-y]` characters x to y, `[C]` counter (start, step, digits), `[Y] [M] [D]
+[h] [m] [s]` the file's date, `[YMD]`, `[hms]`. Search/replace (plain or regex), and a case option (keep, UPPER,
+lower, Each Word Capitalised, Sentence). Rows that would clash (same new name twice, or an existing file) are marked and block the
+rename. The rename is all-or-nothing (rolled back if one step fails). *Files > Undo last multi-rename* restores
+the old names.
+
+**Compare directories (Shift+F2).** Compares the folders of the two panes, including subfolders: only on the
+left, only on the right, different (size, or modification time; *Compare file contents* also reads the files).
+Right-click an entry: **Sync this item only** (copies it toward the side that lacks it, or the newer version over the older; asks first) and, for a file on both sides, **Compare contents side-by-side**. *Synchronize...* offers left to right, right to left, both ways (the newer file wins; equal time with different
+content is left alone) and mirror (the right becomes like the left, extra files there go to the trash). The
+list of actions is shown before anything is copied; symlinks are compared as links.
+
+**Archives.** Zip, 7z, tar, tar.gz/tgz and single .gz files are handled by the program itself; no other
+software is needed. RAR (read only) and tar.bz2 / tar.xz / tar.zst need a program on the computer
+(*7-Zip* or *unrar*, *tar*); *Settings > Options > Archives* shows what was found and lets you set paths.
+- **Alt+F9** (or *Browse archive...* in the context menu) opens the archive in a window: the contents with
+  tick boxes (Space), a filter, the target folder (default: a folder named after the archive, in the pane's
+  folder) and *Extract*. Nothing ticked extracts everything; ticking a folder takes what is in it.
+- **Extract here** / **Extract to other pane** (context menu and Files menu) unpack the whole archive into a
+  folder named after it, in the background.
+- **Alt+F5 / Pack...** packs the marked items into zip, 7z, tar.gz or tar (and gzip for one single file). The
+  *Archive* field holds the full path of the file to create (default: the item's name in the other pane's folder;
+  change folder and name freely, the extension follows the chosen format). *Compression*: Store (no
+  compression), Fast, Normal (default), Best; plain tar has no levels. An existing archive is never overwritten.
+- Safety: names that would leave the target folder (`..`, absolute paths), links that point outside it and
+  writing through symlinked folders are refused and counted as skipped; setuid/setgid bits are dropped; existing
+  files are kept unless *Overwrite existing files* is ticked.
+- Not (yet) supported: passwords / encrypted archives, browsing an archive inside the pane like a folder,
+  creating RAR, single bz2/xz/zst files; 7z archives that use PPMd, BZip2 or AES need 7-Zip installed.
+
+## 3b. SFTP: tabs on remote servers
+
+A tab can show a folder on a server you can reach with SSH. The program uses the **OpenSSH client**
+(`ssh`, installed on practically every Linux system) for the connection, so your keys, the ssh agent,
+`~/.ssh/config` (host aliases, jump hosts, ports, identity files) and the usual `known_hosts` rules all apply.
+Nothing is stored except the names you save yourself; **passwords are never stored**.
+
+**Connecting.** Any of these opens a *new tab* named `user@host` in the active pane:
+- type `sftp://user@host/folder` (or `sftp://host`, `sftp://user@host:2222/var/log`) in the path bar (Ctrl+L);
+- *Commands > SFTP Connect...* or the star button's menu: the dialog lists your saved connections and the
+  hosts found in `~/.ssh/config`; fill in server, user, port and start folder, *Connect* (double click a row to
+  connect at once), *Save* keeps it under a name;
+- the star menu also lists the saved connections and ssh config hosts directly (`sftp: name`).
+
+If the server needs a password, a key passphrase or the first-time host-key confirmation, a small dialog of
+this program asks (OpenSSH decides when; the answer is passed on to it and not kept).
+
+**Working in a remote tab.** A green strip above the file list says `SFTP user@host - click to disconnect`;
+clicking it turns the tab into a normal local tab again. The tab behaves like any other: Enter / Backspace,
+history, sorting, marking, the path bar (absolute paths on the server). Files can be
+- copied or moved with F5 / F6 between the remote tab and a local tab, or between two servers (the data passes
+  through this computer), by the dialog or by dragging between the panes;
+- deleted (F8: there is no trash on a server, so it is always permanent and the dialog says so), renamed (F2),
+  created (F7 new folder, Shift+F4 new file);
+- inspected and changed with *Properties* (Alt+Enter): size, times, link target, **permissions and, if you are
+  allowed to, owner and group** (the owner and group lists come from the server's `/etc/passwd` and
+  `/etc/group`; permissions of a symbolic link cannot be changed).
+
+Transfers use the same progress window as local copies, with the **speed** (B/s, KiB/s, MiB/s...) and time
+left, pause / resume / cancel and the "already exists" window (overwrite, skip, rename, keep both, apply to all).
+Data is written to a hidden `.name.tg-part` file on the destination and renamed when complete, so a cancelled or
+failed transfer never leaves a half file; modification times and permissions are kept; symbolic links are copied
+as links. A transfer that is interrupted starts again from the beginning (no resume).
+
+**Lost connection.** If the connection drops (network, server restarted, idle timeout) the strip turns orange:
+`Connection lost - click to reconnect`; Refresh (F9 menu / Ctrl+R) or a click on the strip logs in again and
+shows the same folder. Running transfers stop with an error.
+
+**Not available in a remote tab:** git, opening a file with another program, F3 / F4 viewer and editor
+(copy the file to the other pane first), the clipboard (Ctrl+C / Ctrl+V), search, archives, multi-rename,
+checksums and directory comparison. Remote tabs are not restored when the program starts again.
+
 ## 4. Viewer and editor
 
 - **View (F3)** opens a built-in read-only viewer. Text and hex mode are both available (hex also
@@ -167,21 +253,32 @@ Every action works on the **marked** files; if nothing is marked it works on the
   (Shift+click extends, Ctrl+A selects all) and copy it with **Ctrl+C**. Lines over 4000
   characters are cut for display.
 - **Edit (F4)** opens the file in a *text editor*, the same one for every file type: the editor set
-  under Settings > Integration, else `$VISUAL`, `$EDITOR`, else the desktop's default text editor
+  under Settings > Options > Integrations, else `$VISUAL`, `$EDITOR`, else the desktop's default text editor
   (the application of `text/plain`), else an installed one (gnome-text-editor, kate, gedit, xed,
   mousepad, nano...). Terminal-only editors are started in a terminal if one can be found; otherwise
   the status bar tells you what is missing. F4 never uses the application of the file's own type: a
   video does not open in a video player.
-  **Large files:** when the file is bigger than the limit in Settings > Integration (default 20 MB,
+  **Large files:** when the file is bigger than the limit in Settings > Options > File operations (default 20 MB,
   0 = never ask), F4 first asks "Edit a large file?" and says when the file looks like binary data.
 - **Enter** and **Open with default application** (Ctrl+Shift+O) hand the file to the desktop
   (`xdg-open`), which runs whatever is associated with its type (works for folders too).
 
 ### Menu bar, quick locations and the command line
 
-- The **menu bar** (Files, Mark, Settings; F9 opens a similar menu) offers properties, checksums
-  (SHA-256, SHA-1, MD5, CRC-32), group select/unselect, and the Appearance (theme, hidden files) and
-  Integration (editor, terminal) settings.
+- The **menu bar** has six menus (F9 opens Commands):
+  - *Files*: properties, multi-rename, pack / browse / extract archives, **Compare files by content**
+    (mark exactly two files, in one pane or one in each; opens the side-by-side compare window, otherwise the
+    status bar says to mark two files), checksums (SHA-256, SHA-1, MD5, CRC-32), exit.
+  - *Mark*: select / unselect group, all, invert, and **Copy selected names to clipboard** and **Copy selected
+    names with path to clipboard** (marked items, else the item under the cursor; one per line).
+  - *Commands*: search, compare / sync directories, go to path, parent folder, swap and mirror panes, open
+    terminal (the command line), administrator mode for this tab, SFTP connect.
+  - *Show*: show / don't show hidden files, the tab commands (new, close, next, previous, move left / right)
+    and refresh.
+  - *Git*: the git commands for the current folder.
+  - *Settings*: **Options** (one window with the tabs Integrations: editor and terminal; File operations: copy
+    and move, large files, properties; Appearance: theme, hidden files; Archives: tool paths), Manage
+    favourites and Toggle Theme.
 - The buttons above each pane jump to `/`, your home folder and mounted drives (USB sticks etc.).
 - **Favorite directories.** The star button at the right end of that row opens a menu with *Add current dir*,
   *Manage favorites* and, below a separator, your favorites (the nickname if you gave one, otherwise the
@@ -195,7 +292,7 @@ Every action works on the **marked** files; if nothing is marked it works on the
   Ctrl+;) and the characters go there; Enter runs it, Esc returns to the file list.
   `cd <folder>` (or a bare `cd`) changes the active pane. Any other command runs in a terminal window
   started in that folder; the status bar shows "Running: ..." and then "Finished running (code): ...".
-  With "Keep the terminal open" (the default, see Integration) the window waits for Enter at the end.
+  With "Keep the terminal open" (the default, see Options > Integrations) the window waits for Enter at the end.
   `+`, `-`, `*` and Space keep their file-marking meaning in the panes.
 
 ## Administrator mode (per tab)
@@ -338,13 +435,58 @@ Differs from TortoiseGit: the built-in diff viewer is read-only; edit in your ed
 
 The log window has a filter bar (message or hash, author, dates, branch, all branches, first parent only,
 show/hide merges, limit to a path), a commit list loaded 400 at a time as you scroll, the commit detail with
-clickable parents, and the changed files with line counts. There is **no graph column**: history is a
-flat list. Next to the branch field **Find...** opens the commit search; the picked commit (full id)
+clickable parents, and the changed files with line counts. The log itself is a
+flat list; the branch picture is the revision graph window (below). Next to the branch field **Find...** opens the commit search; the picked commit (full id)
 becomes the revision the log starts from.
 
 Commit actions (a row of buttons under the detail, not a context menu): copy hash, create branch or tag
 at the commit, switch to it, revert it, cherry-pick it, reset the branch to it, compare revisions.
 Anything that changes the repository runs in the progress window.
+
+### Revision graph
+
+**Revision graph** (git menu, **Ctrl+Shift+Q**) draws how branches began, forked and merged, as boxes
+joined by lines, newest at the top, one colour per branch. A box carries the branch, remote and tag
+names of its commit (the checked-out branch is bold), a hash when it has none, a line "starts: x" where
+a branch began, and "merged: x (n commits)" where a short branch was folded into a merge. A line labelled
+"3 commits" stands for plain commits that were left out.
+
+- **Views:** *Full (TortoiseGit-like)* shows every ref; *Compact* hides tags, folds branches of up to
+  three commits that were merged back and collapses plain merges; *Branch points only* keeps just forks, merges and branch tips.
+  The check boxes (remote branches, tags, collapse plain commits, **collapse plain merges**, **hide deleted
+  branches**), the fold size, the number of commits
+  loaded and a text filter ("only branches matching") refine any view. The filter keeps the matching
+  branches with the branch they began on, the branches that began on them and what they merged into.
+- **Where a branch began:** git does not record it, so it is inferred: the commit where a branch's own
+  line of commits meets a commit of an older branch (the default branch first). Branches that were
+  deleted after a merge are shown as "(deleted branch)".
+- **Follow a branch:** double-click a branch name, or select a box and press a *Follow* button. The
+  branch is highlighted from where it began to where it merged, the branches that began on it are
+  marked, everything else fades. Esc or *Stop following* ends it; Esc again closes the window.
+- Click a box for the commit, branch, where it began and where it merged; *Copy hash* copies the id. The
+  selected box gets a thick outline and the lines going into and out of it are drawn thick. Click a
+  connection line instead to highlight that line and the two boxes it joins (the panel says whether it is a
+  parent or a merge line and how many commits it leaves out). A click on empty canvas clears the selection.
+  Drag the diagram with the left mouse button held to move around (the wheel and the scroll bars work too).
+  Zoom with the `-` / `+` buttons (10 % to 150 %) or **Ctrl + mouse wheel** (up = in, down = out; the point
+  under the pointer stays put). **Fit** picks the largest zoom up to 100 % that shows the whole diagram
+  (a very large one stops at 10 %).
+- **Actions on a box:** with a box selected the panel offers the commit actions of the Log window:
+  *Switch to this* (the branch when exactly one local branch is on the commit, else a detached checkout),
+  *Create branch here...*, *Create tag here...*, *Cherry-pick*, *Revert...* and *Reset current branch to
+  here...* (soft, mixed or hard; hard asks you to type RESET). They run in the progress window, a
+  cherry-pick or revert that stops on conflicts opens the conflict resolver, and the graph and the
+  panes reload afterwards. **Ctrl+click** more boxes to pick several (they get the thick outline too; a
+  second Ctrl+click on a picked box drops it): *Cherry-pick* and *Revert...* then take all picked commits
+  (cherry-pick oldest first), and with exactly one extra box *Compare with ...* opens the Diff window for
+  the two revisions (older against newer). Switch, branch, tag and reset need a single box. *Show in log*
+  opens the Log window (all branches) with the commit selected.
+- **Cleaner views:** *Hide deleted branches* (on by default) leaves out branches whose name no longer exists,
+  typically merged pull requests; one that carries a shown tag, HEAD, or a branch that began on it stays.
+  *Collapse plain merges* removes the box of a merge that has no ref and no branch starting at it; the branch
+  it brought in then joins at the nearest box above, and the line shows how many commits were skipped.
+  A merge whose merged branch was folded away no longer gets a box either.
+  More than 3000 boxes are not drawn: collapse, fold or load fewer commits.
 
 ## 11. Branches, switching, tags
 
@@ -520,7 +662,7 @@ starts with (fast-forward only unless changed here).
 
 `~/.config/turtlegit/settings.toml` holds the editor command, pane folders and view options, window
 size and the overlay switch. It is rewritten on exit; unknown keys are dropped, a corrupt file is moved
-to `settings.toml.bad` and defaults are used. The editor can be set from the "Editor settings" dialog.
+to `settings.toml.bad` and defaults are used. The paths of 7-Zip and unrar (empty = search the PATH) are set in *Settings > Options > Archives*. The editor can be set in *Settings > Options > Integrations*.
 Logs are written to `~/.local/state/turtlegit/logs/`.
 
 ## 18. Keyboard in dialogs

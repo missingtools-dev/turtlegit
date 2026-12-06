@@ -12,7 +12,7 @@ A Linux flavour of TortoiseGit: a dual-pane file manager (Total Commander / Doub
 - Drives git through the `git` command line (never libgit2), so your git configuration, hooks and
   credential helpers apply.
 - Licensed GPL-3.0-or-later, see [LICENSE](LICENSE).
-- Current version: **1.0.0**
+- Current version: **1.1.0** (see the [changelog](#whats-new-in-110))
 - Tested on: Debian13/KDE, Ubuntu26/GNOME, Fedora45/GNOME, Mint22/Cinnamon
 
 
@@ -30,14 +30,17 @@ Thanks go to Claude Sonnet 5.5 here.
 
 - Two panes with tabs, sortable columns, hidden-file toggle, history, editable path bar; folders, sort
   order and window size are remembered.
-- Marking (Space/Insert, patterns, invert); every action works on the marked set, else on the item under
-  the cursor.
+- Marking (Space/Insert, patterns, invert, or hold the right mouse button and drag over items); every
+  action works on the marked set, else on the item under the cursor. The right-click menu opens when the
+  button is released.
 - Copy, move, delete (trash by default), new folder/file, inline rename, with background progress and
   overwrite/skip/rename prompts.
 - Drag and drop between the panes, from other applications into the panes, and out of the window to
   other applications (Dolphin, Nautilus, Nemo, the desktop).
 - Built-in text/hex viewer, external editor launch, properties, administrator mode per tab (through
   polkit).
+- Search files by name (wildcard/regex) and by text inside files, multi-rename with live preview and undo,
+  directory compare with synchronisation, archives (see below).
 - All shortcuts: [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 
 **Git tools** (inside a repository the context menu has a TurtleGIT submenu; outside one it offers
@@ -47,6 +50,8 @@ Thanks go to Claude Sonnet 5.5 here.
 - Clone, create repository, commit, revert, reset.
 - Diff (working tree, index, revisions), log with filters and commit details, cherry-pick, branch/tag
   from a commit.
+- Revision graph: a compact picture of branches, forks and merges, with filters, follow-a-branch, zoom
+  and actions on the boxes.
 - Switch/checkout, create branch/tag, manage branches, merge, stash.
 - Fetch, pull, push with live progress; credential and SSH passphrase prompts through a GUI helper.
 - Conflict resolution with a 3-way merge editor; abort/continue/skip for merge, rebase, cherry-pick,
@@ -54,6 +59,37 @@ Thanks go to Claude Sonnet 5.5 here.
 - Repository settings: identity, remotes, ignore files, hooks.
 
 The [user guide](docs/USER_GUIDE.md) walks through every task.
+
+## What's new in 1.1.0
+
+- **Revision graph** (Ctrl+Shift+Q in a repository): branches, forks and merges as a compact diagram;
+  plain commits are collapsed, short merged branches folded into the merge; filters and presets,
+  follow a branch, zoom 10-150 % with Fit, and box actions (switch, create branch/tag, cherry-pick,
+  revert, reset, show in log, compare two).
+- **Search files** (Alt+F7): name by wildcard or regular expression and text inside files; results appear
+  while it runs; the right-click menu on a hit is the same as in a pane.
+- **Multi-rename** (Ctrl+M): `[N]`, `[N3-5]` (characters 3 to 5), `[E]`, `[C]` counter, file date tokens,
+  search/replace (plain or regex), case options, a live preview that flags conflicts, and undo.
+- **Compare directories** (Shift+F2) with sync left to right, right to left, both ways or mirror (deletions go
+  to the trash). Right-click an entry: *Sync this item only*, or *Compare contents side-by-side*.
+- **Archives**: zip, 7z, tar, tar.gz and gz are read and written by small built-in libraries, with nothing
+  else to install. Browse and extract the whole archive or ticked entries (Alt+F9), *Extract here* /
+  *to other pane*, and *Pack...* (Alt+F5) with an editable full path and a compression level (store,
+  fast, normal, best). RAR and tar.bz2 / tar.xz / tar.zst need 7-Zip, unrar or tar on the system;
+  *Settings > Options > Archives* shows what was found. Names and links that would escape the target
+  folder are refused.
+- **SFTP**: a tab can show a folder on a server (`sftp://user@host/path` in the path bar, *Commands > SFTP
+  Connect...*, saved connections, hosts from `~/.ssh/config`). The system OpenSSH client does the login (keys,
+  agent, config, host-key question as a dialog). Copy and move between local and remote or between two servers
+  with speed, pause and conflict handling; delete, rename, new folder, properties with permissions and owner.
+  Passwords are never stored.
+- **Menus**: a new *Show* menu (hidden files, tabs, refresh); *Mark > Copy selected names (with path) to
+  clipboard*; *Files > Compare files by content* for two marked files, in one pane or one in each.
+  *Settings > Options* is one window with tabs for integrations (editor, terminal), file operations,
+  appearance and archive tools.
+- **Mouse**: the context menu opens when the right button is released; holding it and dragging over
+  items marks them (or unmarks them when the drag starts on a marked item).
+- Small things: the favourites button is a star character, multi-rename columns line up.
 
 ## Installation
 
@@ -140,7 +176,8 @@ KDE Plasma and Cinnamon do. Dropping into the Files app works.
   loaded from the host at run time).
 - Verified on the desktops listed under Installation; XFCE and other desktops are untested, and the
   Arch package names in `packaging/README.md` are best-effort.
-- The log is a flat list (no commit graph).
+- Archives: no passwords, no browsing inside the pane like a folder, no creating RAR; 7z archives that use
+  PPMd, BZip2 or AES need 7-Zip installed.
 - Copy, move and delete run one at a time; a second is refused, not queued.
 - The administrator mode needs polkit (`pkexec`); it is installed with the packages as a recommendation.
 
@@ -170,13 +207,9 @@ Repository settings: identity, remotes, branches, ignore files, config and hooks
 
 ## Plans for further releases
 
-With luck and a bit of time I'll get back to add a few missing bits, but I wanted to release what works now as that's already solid enough for me.
+With luck and a bit of time I'll get back to add a few missing bits.
 
-Some featuers I'd look to add:
+Some features I'd look to add:
 
-- git revision/branch diagrams
-- direct archive (zip, gzip, 7z, rar) support inside the file manager
-- directory compare/sync
-- file/dir search
-- multi-rename
-- SFTP/SCP/FTP remote server access
+- SCP/FTP remote server access and resuming interrupted SFTP transfers
+- archives opened inside the pane like folders, and password-protected archives

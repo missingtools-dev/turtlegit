@@ -223,8 +223,9 @@ export component FileList inherits Rectangle {
                                     }
                                 } else if e.button == PointerEventButton.right {
                                     root.row-clicked(i);
-                                    root.context-requested(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
                                 }
+                            } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                                root.context-requested(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
                             }
                         }
                         double-clicked => {

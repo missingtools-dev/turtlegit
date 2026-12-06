@@ -158,6 +158,10 @@ fn repo_menu(selection: bool, branch: Option<&str>) -> Vec<MenuEntry> {
         e.push(MenuEntry::item("Diff", ids::DIFF));
     }
     e.push(MenuEntry::item("Show log", ids::LOG));
+    e.push(MenuEntry::item(
+        "Revision graph",
+        super::git_revgraph::REVGRAPH,
+    ));
     if selection {
         e.push(MenuEntry::item("Revert...", ids::REVERT));
     }
@@ -304,6 +308,7 @@ mod tests {
                 ids::COMMIT,
                 ids::DIFF,
                 ids::LOG,
+                super::super::git_revgraph::REVGRAPH,
                 ids::REVERT,
                 ids::PULL,
                 ids::PUSH,
@@ -402,6 +407,7 @@ mod tests {
             *u != super::super::git_stash::STASH
                 && *u != super::super::git_stash::STASH_LIST
                 && *u != super::super::git_am::AM
+                && *u != super::super::git_revgraph::REVGRAPH
                 && *u != super::super::git_conflicts::CONFLICTS
                 && *u != super::super::git_conflicts::CONTINUE
                 && *u != super::super::git_conflicts::ABORT

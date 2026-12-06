@@ -74,6 +74,21 @@ pub fn register(app: &AppHandle, actions: &mut ActionRegistry, _menus: &mut Cont
         ("mark.select-all", "Select all", "select-all"),
         ("mark.unselect-all", "Unselect all", "unselect-all"),
         ("mark.invert", "Invert selection", "invert"),
+        (
+            "file.compare-marked",
+            "Compare files by content",
+            "compare-marked",
+        ),
+        (
+            "mark.copy-names",
+            "Copy selected names to clipboard",
+            "copy-names",
+        ),
+        (
+            "mark.copy-paths",
+            "Copy selected names with path to clipboard",
+            "copy-paths",
+        ),
     ] {
         let app = app.clone();
         add(

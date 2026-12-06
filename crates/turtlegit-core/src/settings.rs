@@ -85,6 +85,12 @@ pub struct Settings {
     pub edit_size_limit_mb: u64,
     /// Favourite directories (star menu of each pane), in insertion order.
     pub favorites: Vec<Favorite>,
+    /// Path of the 7-Zip program (`7z`, `7zz`, `7za`); empty = search the PATH.
+    pub archive_7z: String,
+    /// Path of the `unrar` program; empty = search the PATH.
+    pub archive_unrar: String,
+    /// Saved SFTP connections (host, user, port, start folder; never a password).
+    pub sftp_connections: Vec<crate::sftp::SavedConnection>,
 }
 
 /// Pull mode names accepted in `Settings::pull_mode`, in the order of the dialog's list
@@ -122,6 +128,9 @@ impl Default for Settings {
             system_properties: false,
             edit_size_limit_mb: DEFAULT_EDIT_SIZE_LIMIT_MB,
             favorites: Vec::new(),
+            archive_7z: String::new(),
+            archive_unrar: String::new(),
+            sftp_connections: Vec::new(),
         }
     }
 }

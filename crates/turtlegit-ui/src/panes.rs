@@ -31,17 +31,19 @@ use turtlegit_core::tabs::{tab_title, PaneTabsSetting, TabList, TabSetting, TAB_
 
 mod admin;
 mod dnd;
+mod remote;
 
 use crate::adminhub::RetryOp;
 use admin::Hist;
 
 use crate::app::AppHandle;
+use crate::dialog_menu::to_model;
 use crate::features::favorites::{self, Choice, StarMenu};
 use crate::features::git_actions;
 use crate::keys::{binding_from_text, BACKTAB};
-use crate::menuview::{self, FlatMenu, ItemKind};
+use crate::menuview::{self, FlatMenu};
 use crate::pane::{local_utc_offset_secs, sort_key_for, PaneController};
-use crate::{FKey, LocationItem, MainWindow, MenuItemData, PaneInfo, TabItem, TableKey};
+use crate::{FKey, LocationItem, MainWindow, PaneInfo, TabItem, TableKey};
 use turtlegit_core::locations::{
     current_location, current_locations, shorten_path, Location, LocationKind,
 };
@@ -83,25 +85,43 @@ pub fn fkey_labels(actions: &ActionRegistry) -> Vec<(u8, String, bool)> {
 }
 
 /// The "Commands" menu (what F9 used to open): view options, panes, theme.
-fn commands_menu(admin: bool, hidden: bool) -> Vec<turtlegit_core::menu::MenuEntry> {
+fn commands_menu(admin: bool) -> Vec<turtlegit_core::menu::MenuEntry> {
     use turtlegit_core::menu::MenuEntry;
     let item = |label: &str, id: &'static str| MenuEntry::item(label, ActionId(id));
-    // names the state the click switches to
-    let hidden_label = if hidden {
-        "Don't show hidden files"
-    } else {
-        "Show hidden files"
-    };
     let mut menu = vec![
-        item(hidden_label, "pane.toggle-hidden"),
-        item("Refresh", "pane.refresh"),
+        item("Search files...", "search.find"),
+        item("Compare/sync directories...", "tools.compare-dirs"),
+        MenuEntry::Separator,
+        item("Go to path...", "pane.edit-path"),
+        item("Parent folder", "pane.parent"),
         MenuEntry::Separator,
         item("Swap panes", "pane.swap"),
         item("Mirror to other pane", "pane.mirror"),
-        item("Go to path...", "pane.edit-path"),
-        item("Parent folder", "pane.parent"),
-        item("Command line", "app.focus-command"),
         MenuEntry::Separator,
+        item("Open terminal", "app.focus-command"),
+        MenuEntry::Separator,
+    ];
+    if admin {
+        menu.push(item("Administrator mode for this tab", "tab.admin"));
+        menu.push(MenuEntry::Separator);
+    }
+    menu.push(item("SFTP Connect...", "sftp.connect"));
+    menu
+}
+
+/// The Show menu; the hidden-files entry names the state the click switches to.
+fn show_menu(hidden: bool) -> Vec<turtlegit_core::menu::MenuEntry> {
+    use turtlegit_core::menu::MenuEntry;
+    let item = |label: &str, id: &'static str| MenuEntry::item(label, ActionId(id));
+    vec![
+        item(
+            if hidden {
+                "Don't show hidden files"
+            } else {
+                "Show hidden files"
+            },
+            "pane.toggle-hidden",
+        ),
         MenuEntry::Separator,
         item("New tab", "tabs.new"),
         item("Close tab", "tabs.close"),
@@ -110,14 +130,8 @@ fn commands_menu(admin: bool, hidden: bool) -> Vec<turtlegit_core::menu::MenuEnt
         item("Move tab left", "tabs.move-left"),
         item("Move tab right", "tabs.move-right"),
         MenuEntry::Separator,
-        item("Toggle theme", "view.theme"),
-    ];
-    if admin {
-        let at = menu.len() - 2;
-        menu.insert(at, item("Administrator mode for this tab", "tab.admin"));
-        menu.insert(at, MenuEntry::Separator);
-    }
-    menu
+        item("Refresh", "pane.refresh"),
+    ]
 }
 
 /// A single ordinary character (letters, digits, punctuation, non-ASCII), not a control
@@ -195,8 +209,17 @@ impl Inner {
                 } else {
                     slot.as_ref().is_some_and(PaneState::is_admin)
                 };
+                let remote = if i == active {
+                    self.pane(side).state.source.remote()
+                } else {
+                    slot.as_ref().and_then(|s| s.source.remote())
+                };
                 TabItem {
-                    title: tab_title(dir, TAB_TITLE_MAX).into(),
+                    title: match remote {
+                        Some(s) => tab_title(Path::new(&s.target.display()), TAB_TITLE_MAX),
+                        None => tab_title(dir, TAB_TITLE_MAX),
+                    }
+                    .into(),
                     path: dir.to_string_lossy().as_ref().into(),
                     active: i == active,
                     admin,
@@ -243,6 +266,8 @@ pub struct Ui {
     /// Background listings of administrator tabs (see `panes/admin.rs`).
     admin_jobs: RefCell<Vec<admin::AdminJob>>,
     admin_timer: Timer,
+    /// Background jobs of SFTP tabs (see `panes/remote.rs`).
+    remote_jobs: RefCell<Vec<remote::RemoteJob>>,
     /// Banner state of the two panes at the last poll (a helper that ended redraws the strip).
     last_banner: Cell<[i32; 2]>,
     admin_hint_shown: Cell<bool>,
@@ -253,6 +278,37 @@ pub struct Ui {
     admin_offer: RefCell<Option<admin::Offer>>,
     /// Mouse drag and drop state (panes/dnd.rs).
     dnd: dnd::Dnd,
+}
+
+/// What dialogs get of the main window (see `dialog_menu`).
+struct DialogHost(RcWeak<Ui>);
+
+impl crate::dialog_menu::Host for DialogHost {
+    fn menu_for(&self, path: &Path) -> Option<(FlatMenu, ActionContext)> {
+        let ui = self.0.upgrade()?;
+        let mut action = ui.context();
+        action.cwd = path.parent().map(Path::to_path_buf).unwrap_or(action.cwd);
+        action.cursor = Some(path.to_path_buf());
+        action.marked.clear();
+        let tree = ui.menus.build(&MenuContext {
+            action: action.clone(),
+            target: MenuTarget::Selection,
+        });
+        let actions = Arc::clone(&ui.actions);
+        let flat = menuview::flatten(&tree, &|id| {
+            (
+                actions.is_enabled(id, &action),
+                actions.get(id).and_then(|a| a.shortcut),
+            )
+        });
+        (!flat.top.is_empty()).then_some((flat, action))
+    }
+
+    fn invoke(&self, id: ActionId, ctx: &ActionContext) {
+        if let Some(ui) = self.0.upgrade() {
+            ui.invoke_with(id, ctx);
+        }
+    }
 }
 
 impl Ui {
@@ -330,6 +386,7 @@ impl Ui {
             tab_models: [Rc::default(), Rc::default()],
             admin_jobs: RefCell::new(Vec::new()),
             admin_timer: Timer::default(),
+            remote_jobs: RefCell::new(Vec::new()),
             last_banner: Cell::new([0, 0]),
             admin_hint_shown: Cell::new(false),
             size_jobs: RefCell::default(),
@@ -354,9 +411,11 @@ impl Ui {
             .start(TimerMode::Repeated, Duration::from_millis(50), move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.poll_admin_jobs();
+                    ui.poll_remote_jobs();
                 }
             });
         window.invoke_focus_table(0);
+        crate::dialog_menu::install(Rc::new(DialogHost(Rc::downgrade(&ui))));
         ui
     }
 
@@ -414,6 +473,12 @@ impl Ui {
         cb!(on_prompt_cancelled, |ui| ui.prompt_closed());
         cb!(on_context_requested, |ui, side, row, x, y| ui
             .context_requested(side_of(side), row, x, y));
+        cb!(on_rows_marked, |ui, side, from, to, unmark| ui.rows_marked(
+            side_of(side),
+            from,
+            to,
+            unmark
+        ));
         cb!(on_menubar_clicked, |ui, idx, x, y| ui.menu_bar(idx, x, y));
         cb!(on_location_clicked, |ui, side, i, new_tab| ui
             .location_clicked(side_of(side), i, new_tab));
@@ -544,7 +609,11 @@ impl Ui {
     /// Star button of `side`: show the favourites menu below it.
     fn star_clicked(&self, side: PaneSide, x: f32, y: f32) {
         self.set_active(side);
-        let (star, items) = StarMenu::build(side, &favorites::list(&self.app));
+        let (star, items) = StarMenu::build(
+            side,
+            &favorites::list(&self.app),
+            &crate::features::sftp::servers(&self.app),
+        );
         let action = self.context();
         self.show_menu(
             FlatMenu {
@@ -574,6 +643,8 @@ impl Ui {
             Some(Choice::Go(path)) => {
                 self.navigate(side, Path::new(&path), None, true);
             }
+            Some(Choice::Connect) => self.invoke(ActionId("sftp.connect")),
+            Some(Choice::Server(target, path)) => self.connect_remote(side, target, path),
             None => {}
         }
     }
@@ -597,6 +668,12 @@ impl Ui {
         if let Some(name) = cursor_on {
             new.cursor_to_name(name);
         }
+        self.insert_tab(side, new);
+        true
+    }
+
+    /// Put `new` into a new tab right after the active one and show it.
+    fn insert_tab(&self, side: PaneSide, new: PaneState) {
         {
             let mut i = self.inner.borrow_mut();
             let old = std::mem::replace(&mut i.pane_mut(side).state, new);
@@ -605,7 +682,6 @@ impl Ui {
             tabs.open_after_active(None);
         }
         self.tab_shown(side);
-        true
     }
 
     /// Ctrl+T: a copy of the active tab (same folder, cursor on the same entry).
@@ -852,9 +928,9 @@ impl Ui {
         cursor_on: Option<&str>,
         record: bool,
     ) -> bool {
-        if self.is_admin_side(side) {
+        if self.is_async_side(side) {
             let hist = if record { Hist::Record } else { Hist::Keep };
-            return self.admin_navigate(side, target, cursor_on, hist, false);
+            return self.async_navigate(side, target, cursor_on, hist, false);
         }
         let r = self
             .inner
@@ -863,6 +939,30 @@ impl Ui {
             .state
             .navigate(target, cursor_on, record);
         self.finish_nav(side, r.map(|()| true))
+    }
+
+    /// Navigation of an administrator or SFTP tab (listed on a worker thread).
+    fn async_navigate(
+        &self,
+        side: PaneSide,
+        target: &Path,
+        cursor_on: Option<&str>,
+        hist: Hist,
+        file_fallback: bool,
+    ) -> bool {
+        if self.is_remote_side(side) {
+            self.remote_navigate(side, target, cursor_on, hist)
+        } else {
+            self.admin_navigate(side, target, cursor_on, hist, file_fallback)
+        }
+    }
+
+    fn async_reload(&self, side: PaneSide, user: bool) {
+        if self.is_remote_side(side) {
+            self.remote_reload(side, user);
+        } else {
+            self.admin_reload(side, user);
+        }
     }
 
     /// Common tail of every navigation: show the result or the error.
@@ -887,13 +987,13 @@ impl Ui {
 
     /// Background git refresh for the shown folder; an administrator tab has no git.
     fn request_git(&self, side: PaneSide, dir: &Path) {
-        if !self.is_admin_side(side) {
+        if !self.is_async_side(side) {
             self.app.git_status().request_refresh(dir);
         }
     }
 
     fn go_parent(&self, side: PaneSide) {
-        if self.is_admin_side(side) {
+        if self.is_async_side(side) {
             let (parent, from) = {
                 let i = self.inner.borrow();
                 let d = &i.pane(side).state.dir;
@@ -903,7 +1003,7 @@ impl Ui {
                 )
             };
             if let Some(p) = parent {
-                self.admin_navigate(side, &p, from.as_deref(), Hist::Record, false);
+                self.async_navigate(side, &p, from.as_deref(), Hist::Record, false);
             }
             return;
         }
@@ -912,7 +1012,7 @@ impl Ui {
     }
 
     fn go_back(&self, side: PaneSide) {
-        if self.is_admin_side(side) {
+        if self.is_async_side(side) {
             let (t, from) = {
                 let i = self.inner.borrow();
                 let st = &i.pane(side).state;
@@ -922,7 +1022,7 @@ impl Ui {
                 )
             };
             if let Some(t) = t {
-                self.admin_navigate(side, &t, from.as_deref(), Hist::Back, false);
+                self.async_navigate(side, &t, from.as_deref(), Hist::Back, false);
             }
             return;
         }
@@ -931,7 +1031,7 @@ impl Ui {
     }
 
     fn go_forward(&self, side: PaneSide) {
-        if self.is_admin_side(side) {
+        if self.is_async_side(side) {
             let t = self
                 .inner
                 .borrow()
@@ -941,7 +1041,7 @@ impl Ui {
                 .forward_target()
                 .map(Path::to_path_buf);
             if let Some(t) = t {
-                self.admin_navigate(side, &t, None, Hist::Forward, false);
+                self.async_navigate(side, &t, None, Hist::Forward, false);
             }
             return;
         }
@@ -959,6 +1059,9 @@ impl Ui {
             }
             // An executable program or script runs (in a terminal, like the command
             // line); anything else opens with the desktop's default application.
+            EnterAction::OpenFile(_) if self.is_remote_side(side) => {
+                self.status("Copy the file to the other pane to open it (F5)");
+            }
             EnterAction::OpenFile(p) if external::is_runnable_program(&p) => {
                 if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
                     let shown = format!("./{}", name.to_string_lossy());
@@ -978,6 +1081,10 @@ impl Ui {
     }
 
     fn path_submitted(&self, side: PaneSide, text: &str) -> bool {
+        if let Some((target, path)) = turtlegit_core::sftp::parse_url(text) {
+            self.connect_remote(side, target, path);
+            return true;
+        }
         let base = self.inner.borrow().pane(side).state.dir.clone();
         let target = match expand_path(text, &base, home_dir().as_deref()) {
             Ok(p) => p,
@@ -986,8 +1093,8 @@ impl Ui {
                 return false;
             }
         };
-        if self.is_admin_side(side) {
-            return self.admin_navigate(side, &target, None, Hist::Record, true);
+        if self.is_async_side(side) {
+            return self.async_navigate(side, &target, None, Hist::Record, true);
         }
         let r = self
             .inner
@@ -1010,8 +1117,8 @@ impl Ui {
     // ---- refresh -----------------------------------------------------------
 
     fn refresh_side(&self, side: PaneSide, report: bool) {
-        if self.is_admin_side(side) {
-            self.admin_reload(side, report);
+        if self.is_async_side(side) {
+            self.async_reload(side, report);
             return;
         }
         let r = self.inner.borrow_mut().pane_mut(side).state.reload();
@@ -1031,7 +1138,7 @@ impl Ui {
     fn refresh_all(&self) {
         // Immediate (not debounced) git refresh: the results arrive through `git_refreshed`.
         for side in [PaneSide::Left, PaneSide::Right] {
-            if self.is_admin_side(side) {
+            if self.is_async_side(side) {
                 continue;
             }
             let dir = self.inner.borrow().pane(side).state.dir.clone();
@@ -1042,7 +1149,7 @@ impl Ui {
         let pending_admin = self
             .app
             .peek_pending_reveal()
-            .is_some_and(|(side, _)| self.is_admin_side(side));
+            .is_some_and(|(side, _)| self.is_async_side(side));
         if pending_admin {
             // applied when the listing of the administrator tab arrives (panes/admin.rs)
         } else if let Some((side, path)) = self.app.take_pending_reveal() {
@@ -1318,7 +1425,7 @@ impl Ui {
             }
             TableKey::Tab => self.switch_pane(),
             TableKey::Escape => {
-                if !self.cancel_admin_jobs(side) {
+                if !self.cancel_admin_jobs(side) && !self.cancel_remote_jobs(side) {
                     self.status("");
                 }
             }
@@ -1450,6 +1557,16 @@ impl Ui {
             self.status("Git is not available in an administrator tab");
             return;
         }
+        if self.is_remote_side(ctx.active_pane) {
+            if turtlegit_core::adminmode::is_git_action(&id) {
+                self.status("Git is not available in an SFTP tab");
+                return;
+            }
+            if remote_blocked(id) {
+                self.status("Not available in an SFTP tab");
+                return;
+            }
+        }
         if admin_blocked(id) && self.is_admin_side(ctx.active_pane) {
             self.status("Not available in an administrator tab");
             return;
@@ -1519,6 +1636,51 @@ impl Ui {
         match name {
             "refresh" => self.refresh_all(),
             "main-menu" => self.main_menu(),
+            "compare-marked" => {
+                // marked items of both panes together; the left pane's file is "old"
+                let mut files = Vec::new();
+                {
+                    let i = self.inner.borrow();
+                    for side in [PaneSide::Left, PaneSide::Right] {
+                        files.extend(i.pane(side).state.marked_paths());
+                    }
+                }
+                if files.len() != 2 {
+                    self.status("Mark exactly two files to compare");
+                } else if !files.iter().all(|f| f.is_file()) {
+                    self.status("Only files can be compared (not folders)");
+                } else {
+                    crate::features::git_diff::open_compare_files(&self.app, &files[0], &files[1]);
+                }
+            }
+            "copy-names" | "copy-paths" => {
+                let targets = self.context().targets();
+                if targets.is_empty() {
+                    self.status("Nothing to copy");
+                } else {
+                    let full = name == "copy-paths";
+                    let text = targets
+                        .iter()
+                        .map(|p| {
+                            if full {
+                                p.to_string_lossy().into_owned()
+                            } else {
+                                p.file_name().map_or_else(
+                                    || p.to_string_lossy().into_owned(),
+                                    |n| n.to_string_lossy().into_owned(),
+                                )
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.with_window(|w| w.invoke_copy_to_clipboard(text.into()));
+                    self.status(format!(
+                        "Copied {} {} to the clipboard",
+                        targets.len(),
+                        if full { "paths" } else { "names" }
+                    ));
+                }
+            }
             "toggle-hidden" => self.set_hidden_everywhere(!self.hidden_files()),
             "git-overlays" => {
                 let on = !self.inner.borrow().left.overlays();
@@ -1544,6 +1706,11 @@ impl Ui {
             "hidden-on" => self.set_hidden_everywhere(true),
             "hidden-off" => self.set_hidden_everywhere(false),
             "admin-toggle" => self.toggle_admin(side),
+            "sftp-connect" => {
+                if let Some((side, target, path)) = self.app.take_pending_connect() {
+                    self.connect_remote(side, target, path);
+                }
+            }
             "admin-offer" => self.offer_from_hub(),
             "admin-retry" => self.retry_from_hub(),
             "tab-new" => self.new_tab_from_active(side),
@@ -1583,6 +1750,17 @@ impl Ui {
             "forward" => self.go_forward(side),
             "parent" => self.go_parent(side),
             "swap" => self.swap_panes(),
+            "goto" => {
+                if let Some((side, path)) = self.app.take_pending_goto() {
+                    self.set_active(side);
+                    if path.is_dir() {
+                        self.navigate(side, &path, None, true);
+                    } else if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+                        self.navigate(side, dir, Some(&name.to_string_lossy()), true);
+                    }
+                    self.focus_table(side);
+                }
+            }
             "mirror" => {
                 let dir = self.inner.borrow().pane(side).state.dir.clone();
                 self.navigate(side.other(), &dir, None, true);
@@ -1658,10 +1836,30 @@ impl Ui {
         self.focus_table(side);
     }
 
+    /// Inline rename on an SFTP server; an existing name is refused.
+    fn rename_to_remote(&self, side: PaneSide, path: PathBuf, text: &str) {
+        let ep = self.app.sftp.ep(side);
+        let name = text.trim();
+        let done = fileops::validate_name(name).and_then(|()| {
+            let new = path.with_file_name(name);
+            ep.rename(&path, &new).map(|()| new)
+        });
+        match done {
+            Ok(new) => self.rename_done(side, &path, new),
+            Err(e) => {
+                self.status(format!("Cannot rename: {e}"));
+                self.begin_rename(side, Some(text));
+            }
+        }
+    }
+
     /// Rename `path` to `text`; a name that exists opens the Rename / Overwrite / Cancel dialog.
     fn rename_to(self: &Rc<Self>, side: PaneSide, path: PathBuf, text: &str) {
         if let Some(session) = self.app.admin.session(side) {
             return self.rename_to_admin(side, path, text, session);
+        }
+        if self.app.sftp.is_remote(side) {
+            return self.rename_to_remote(side, path, text);
         }
         match fileops::rename_item(&path, text) {
             Ok(new) => self.rename_done(side, &path, new),
@@ -1705,6 +1903,26 @@ impl Ui {
 
     // ---- context menu (right click) ---------------------------------------
 
+    /// Right button held while moving over rows: mark rows `from..=to` of `side` (like Space on
+    /// each) and put the cursor on `to`; with `unmark` (the drag started on a marked row) the rows
+    /// are unmarked instead and nothing new gets marked. The pane becomes the active one.
+    fn rows_marked(&self, side: PaneSide, from: i32, to: i32, unmark: bool) {
+        self.set_active(side);
+        let (from, to) = (from.max(0) as usize, to.max(0) as usize);
+        self.edit_selection(
+            side,
+            |s, _| {
+                s.set_cursor(to, false);
+                if unmark {
+                    s.unmark_range(from, to);
+                } else {
+                    s.select_range(from, to, true);
+                }
+            },
+            false,
+        );
+    }
+
     fn context_requested(&self, side: PaneSide, row: i32, x: f32, y: f32) {
         self.set_active(side);
         let on_item = row >= 0
@@ -1747,7 +1965,7 @@ impl Ui {
             action: action.clone(),
             target,
         });
-        if self.is_admin_side(side) {
+        if self.is_async_side(side) {
             tree = turtlegit_core::adminmode::strip_git(tree);
         }
         let actions = Arc::clone(&self.actions);
@@ -1783,6 +2001,16 @@ impl Ui {
         let tree = match idx {
             0 => vec![
                 item("Show properties", "file.properties"),
+                MenuEntry::Separator,
+                item("Multi-rename...", "file.multirename"),
+                item("Undo last multi-rename", "file.multirename-undo"),
+                item("Pack...", "archive.pack"),
+                item("Browse archive...", "archive.browse"),
+                item("Extract here", "archive.extract-here"),
+                item("Extract to other pane", "archive.extract-other"),
+                MenuEntry::Separator,
+                item("Compare files by content", "file.compare-marked"),
+                MenuEntry::Separator,
                 MenuEntry::submenu(
                     "Generate checksum",
                     vec![
@@ -1802,13 +2030,20 @@ impl Ui {
                 item("Select all", "mark.select-all"),
                 item("Unselect all", "mark.unselect-all"),
                 item("Invert selection", "mark.invert"),
+                MenuEntry::Separator,
+                item("Copy selected names to clipboard", "mark.copy-names"),
+                item(
+                    "Copy selected names with path to clipboard",
+                    "mark.copy-paths",
+                ),
             ],
-            2 => commands_menu(self.app.admin.available(), self.hidden_files()),
-            3 if self.is_admin_side(self.active()) => {
-                self.status("Git is not available in an administrator tab");
+            2 => commands_menu(self.app.admin.available()),
+            3 => show_menu(self.hidden_files()),
+            4 if self.is_async_side(self.active()) => {
+                self.status("Git is not available in an administrator or SFTP tab");
                 return;
             }
-            3 => {
+            4 => {
                 let git = self.git_menu_entries();
                 if git.is_empty() {
                     self.status("No git actions available here");
@@ -1817,9 +2052,10 @@ impl Ui {
                 git
             }
             _ => vec![
-                item("Appearance...", "settings.appearance"),
-                item("Manage favorites...", "fav.manage"),
-                item("Integration...", "settings.editor"),
+                item("Options...", "settings.options"),
+                item("Manage favourites...", "fav.manage"),
+                MenuEntry::Separator,
+                item("Toggle Theme", "view.theme"),
             ],
         };
         self.open_menu_tree(&tree, x, y);
@@ -1966,6 +2202,28 @@ fn admin_blocked(id: ActionId) -> bool {
     id.0 == "file.open" || id.0.starts_with("checksum.") || id.0 == "file.compare"
 }
 
+/// Actions that need a local file system (opening with another program, viewing, archives,
+/// searching, comparing, the clipboard) and have no SFTP counterpart.
+fn remote_blocked(id: ActionId) -> bool {
+    let n = id.0;
+    matches!(
+        n,
+        "file.open"
+            | "file.edit"
+            | "file.view"
+            | "file.compare"
+            | "file.clip-copy"
+            | "file.clip-cut"
+            | "file.paste"
+            | "file.multirename"
+            | "file.multirename-undo"
+            | "search.find"
+            | "tools.compare-dirs"
+            | "tab.admin"
+    ) || n.starts_with("checksum.")
+        || n.starts_with("archive.")
+}
+
 #[derive(Clone, Copy)]
 enum TabStep {
     Next,
@@ -1990,23 +2248,33 @@ fn sync_model(model: &VecModel<TabItem>, items: Vec<TabItem>) {
 fn tabs_setting(i: &Inner, side: PaneSide) -> PaneTabsSetting {
     let tabs = i.tabs(side);
     let active = tabs.active_index();
-    let list = tabs
-        .items()
-        .iter()
-        .enumerate()
-        .filter_map(|(n, slot)| {
-            let st = if n == active {
-                &i.pane(side).state
-            } else {
-                slot.as_ref()?
-            };
-            Some(TabSetting {
-                path: st.dir.clone(),
-                view: st.view_state(),
-            })
-        })
-        .collect();
-    PaneTabsSetting { tabs: list, active }
+    let mut new_active = 0;
+    let mut list = Vec::new();
+    for (n, slot) in tabs.items().iter().enumerate() {
+        let st = if n == active {
+            &i.pane(side).state
+        } else {
+            match slot.as_ref() {
+                Some(s) => s,
+                None => continue,
+            }
+        };
+        // a tab on an SFTP server is not restored (the login needs the user)
+        if st.is_remote() {
+            continue;
+        }
+        if n <= active {
+            new_active = list.len();
+        }
+        list.push(TabSetting {
+            path: st.dir.clone(),
+            view: st.view_state(),
+        });
+    }
+    PaneTabsSetting {
+        tabs: list,
+        active: new_active,
+    }
 }
 
 /// The active tab's state plus the tab list for a pane at start-up. Stored tabs whose
@@ -2042,25 +2310,6 @@ fn restore_tabs(
     let current = states[active].take().expect("active tab state");
     let list = TabList::from_items(states, active).expect("at least one tab");
     (current, list)
-}
-
-fn to_model(items: &[menuview::MenuItem]) -> ModelRc<MenuItemData> {
-    ModelRc::new(VecModel::from(
-        items
-            .iter()
-            .map(|i| MenuItemData {
-                label: i.label.as_str().into(),
-                shortcut: i.shortcut.as_str().into(),
-                enabled: i.enabled,
-                kind: match i.kind {
-                    ItemKind::Entry => 0,
-                    ItemKind::Separator => 1,
-                    ItemKind::Submenu => 2,
-                },
-                index: i.index,
-            })
-            .collect::<Vec<_>>(),
-    ))
 }
 
 #[cfg(test)]

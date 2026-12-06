@@ -1,0 +1,236 @@
+// Multi-rename dialog (src/features/multirename.rs): masks, search/replace, case and counter with a
+// live preview of old and new names; conflicts are shown in the list and block the rename.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+import { ListView, ComboBox } from "std-widgets.slint";
+
+export struct RenameRow {
+    old: string,
+    new: string,
+    /// Why it cannot be renamed ("" when fine).
+    note: string,
+    /// 0 unchanged, 1 will be renamed, 2 conflict.
+    state: int,
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    width: 84px;
+}
+
+export component MultiRenameDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <string> name-mask: "[N]";
+    in-out property <string> ext-mask: "[E]";
+    in-out property <string> search;
+    in-out property <string> replace;
+    in-out property <bool> regex: false;
+    in-out property <bool> case-sensitive: true;
+    in-out property <int> case-index: 0;
+    in-out property <string> counter-start: "1";
+    in-out property <string> counter-step: "1";
+    in-out property <string> counter-digits: "1";
+    in property <[string]> case-names;
+    // both name columns have the same fixed width, so the rows line up whatever the lengths
+    property <length> col-w: max(40px, (list.visible-width - 2 * Theme.pad - 10px) / 2);
+    in property <[RenameRow]> rows;
+    in property <string> status;
+    in property <string> error;
+    in property <bool> can-rename: false;
+    in property <bool> can-undo: false;
+    callback changed();
+    callback rename();
+    callback undo();
+    callback cancelled();
+    property <length> row-h: Theme.row-height;
+
+    title: "Multi-rename";
+    background: Theme.bg;
+    preferred-width: 860px;
+    preferred-height: 640px;
+    min-width: 680px;
+    min-height: 480px;
+    always-on-top: true;
+
+    public function focus-first() {
+        name-field.focus-input();
+    }
+
+    fs := DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { if root.can-rename { root.rename(); } }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Name mask:"; }
+                name-field := OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.name-mask;
+                    placeholder-text: "[N] = name, [C] = counter, [N1-3], [YMD] ...";
+                    edited(t) => { root.changed(); }
+                    accepted(t) => { if root.can-rename { root.rename(); } }
+                    horizontal-stretch: 3;
+                }
+                Label { text: "Extension:"; width: 70px; }
+                OpTextField {
+                    text <=> root.ext-mask;
+                    placeholder-text: "[E]";
+                    edited(t) => { root.changed(); }
+                    accepted(t) => { if root.can-rename { root.rename(); } }
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Search:"; }
+                OpTextField {
+                    text <=> root.search;
+                    invalid: root.error != "";
+                    edited(t) => { root.changed(); }
+                    accepted(t) => { if root.can-rename { root.rename(); } }
+                    horizontal-stretch: 1;
+                }
+                Label { text: "Replace:"; width: 70px; }
+                OpTextField {
+                    text <=> root.replace;
+                    edited(t) => { root.changed(); }
+                    accepted(t) => { if root.can-rename { root.rename(); } }
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Label { text: "Options:"; }
+                OpCheckBox {
+                    text: "Regular expression";
+                    checked <=> root.regex;
+                    toggled => { root.changed(); }
+                }
+                OpCheckBox {
+                    text: "Case sensitive";
+                    checked <=> root.case-sensitive;
+                    toggled => { root.changed(); }
+                }
+                ComboBox {
+                    model: root.case-names;
+                    current-index <=> root.case-index;
+                    selected => { root.changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Counter [C]:"; }
+                Text { text: "start"; color: Theme.text-muted; vertical-alignment: center; }
+                OpTextField {
+                    text <=> root.counter-start;
+                    width: 70px;
+                    edited(t) => { root.changed(); }
+                    accepted(t) => { if root.can-rename { root.rename(); } }
+                }
+                Text { text: "step"; color: Theme.text-muted; vertical-alignment: center; }
+                OpTextField {
+                    text <=> root.counter-step;
+                    width: 70px;
+                    edited(t) => { root.changed(); }
+                    accepted(t) => { if root.can-rename { root.rename(); } }
+                }
+                Text { text: "digits"; color: Theme.text-muted; vertical-alignment: center; }
+                OpTextField {
+                    text <=> root.counter-digits;
+                    width: 70px;
+                    edited(t) => { root.changed(); }
+                    accepted(t) => { if root.can-rename { root.rename(); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: root.row-h;
+                        background: Theme.header-bg;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 10px;
+                            Text { width: root.col-w; text: "Old name"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                            Text { width: root.col-w; text: "New name"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                        }
+                    }
+                    list := ListView {
+                        vertical-stretch: 1;
+                        for r in root.rows: Rectangle {
+                            height: root.row-h;
+                            width: list.visible-width;
+                            HorizontalLayout {
+                                padding-left: Theme.pad;
+                                padding-right: Theme.pad;
+                                spacing: 10px;
+                                Text {
+                                    width: root.col-w;
+                                    text: r.old;
+                                    font-size: Theme.font-size;
+                                    color: r.state == 0 ? Theme.text-muted : Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    width: root.col-w;
+                                    text: r.state == 2 ? r.new + "  \u{26a0} " + r.note : r.new;
+                                    font-size: Theme.font-size;
+                                    color: r.state == 2 ? Theme.marked-text : r.state == 1 ? Theme.accent : Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.error != "" ? root.error : root.status;
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            Text {
+                text: "Tokens: [N] name   [E] extension   [Nx-y] characters x to y   [C] counter   [Y] [M] [D] [h] [m] [s] file date   [YMD]   [hms]";
+                font-size: Theme.font-size-small;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                OpButton {
+                    text: "Undo last rename";
+                    enabled: root.can-undo;
+                    clicked => { root.undo(); }
+                }
+                OpButton { text: "Close"; clicked => { root.cancelled(); } }
+                OpButton {
+                    text: "Rename";
+                    primary: true;
+                    enabled: root.can-rename;
+                    clicked => { root.rename(); }
+                }
+            }
+        }
+    }
+}

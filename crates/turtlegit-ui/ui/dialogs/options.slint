@@ -1,0 +1,370 @@
+// Settings > Options: one window with tabs for everything that used to be a separate
+// settings dialog (features/options.rs): Integrations, File operations, Appearance, Archives.
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { DialogScope, OpButton, OpCheckBox, OpTextField } from "fileop_parts.slint";
+import { Theme } from "../widgets/theme.slint";
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 26px;
+    min-width: 70px;
+    preferred-width: tt.preferred-width + 24px;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: root.active ? Theme.accent : Theme.border;
+    background: root.active ? Theme.cursor-bg : ta.has-hover ? Theme.surface-alt : Theme.header-bg;
+    ta := TouchArea { clicked => { root.clicked(); } }
+    tt := Text {
+        text: root.text;
+        font-size: Theme.font-size;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Heading inherits Text {
+    color: Theme.text;
+    font-weight: 700;
+}
+
+component Hint inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-size-small;
+    wrap: word-wrap;
+}
+
+component Separator inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+/// One setting: bold title, optional grey explanation, then its controls.
+component Group inherits VerticalLayout {
+    in property <string> title;
+    in property <string> hint;
+    spacing: 6px;
+    Heading { text: root.title; }
+    if root.hint != "": Hint { text: root.hint; }
+    @children
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    width: 60px;
+}
+
+export component OptionsDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    /// 0 Integrations, 1 File operations, 2 Appearance, 3 Archives.
+    in-out property <int> tab: 0;
+
+    // Integrations
+    in-out property <string> editor;
+    in-out property <string> terminal;
+    in-out property <bool> keep-open;
+    in-out property <bool> system-properties;
+    /// Which program will really be started, and why.
+    in property <string> info;
+    in property <string> default-info;
+    callback edited(string);
+    callback reset();
+    /// Saved at once, not with the Save button.
+    callback system-properties-toggled(bool);
+
+    // File operations
+    in-out property <bool> keep-attrs: true;
+    /// Largest file (MB) F4 opens without asking; 0 = never ask.
+    in-out property <string> size-limit;
+    callback keep-attrs-toggled(bool);
+
+    // Appearance: 0 system, 1 light, 2 dark.
+    in-out property <int> theme-index;
+    in-out property <bool> show-hidden;
+    callback theme-changed(int);
+    callback hidden-changed(bool);
+
+    // Archives
+    in-out property <string> sevenz-path;
+    in-out property <string> unrar-path;
+    in property <string> report;
+    callback check();
+
+    in property <string> error;
+    callback save();
+    callback cancel();
+
+    title: "Options";
+    preferred-width: 640px;
+    min-width: 520px;
+    preferred-height: 560px;
+    min-height: 420px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+
+    DialogScope {
+        cancel => { root.cancel(); }
+        confirm => { root.save(); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                TabButton { text: "Integrations"; active: root.tab == 0; clicked => { root.tab = 0; } }
+                TabButton { text: "File operations"; active: root.tab == 1; clicked => { root.tab = 1; } }
+                TabButton { text: "Appearance"; active: root.tab == 2; clicked => { root.tab = 2; } }
+                TabButton { text: "Archives"; active: root.tab == 3; clicked => { root.tab = 3; } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                clip: true;
+
+                // ---------------- Integrations ----------------
+                if root.tab == 0: ScrollView {
+                    VerticalLayout {
+                        width: parent.visible-width;
+                        padding: 14px;
+                        padding-right: 22px;
+                        spacing: 12px;
+                        alignment: start;
+                        Group {
+                            title: "Editor used by F4 (Edit)";
+                            hint: "Command line without the file name, e.g.  code -w  or  kate -n.  Leave it at the default to follow $VISUAL, $EDITOR or the desktop's default text editor. F4 uses this same editor for every file type; Enter opens a file with the application of its type.";
+                            HorizontalLayout {
+                                spacing: 8px;
+                                OpTextField {
+                                    text <=> root.editor;
+                                    placeholder-text: "editor command";
+                                    horizontal-stretch: 1;
+                                    edited(t) => { root.edited(t); }
+                                    accepted(t) => { root.save(); }
+                                }
+                                OpButton {
+                                    text: "Reset";
+                                    clicked => { root.reset(); }
+                                }
+                            }
+                            Rectangle {
+                                background: Theme.surface-alt;
+                                border-color: Theme.border;
+                                border-width: 1px;
+                                border-radius: Theme.radius;
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 3px;
+                                    Text {
+                                        text: "Will run:  " + root.info;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "Default:  " + root.default-info;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-size-small;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        Separator { }
+                        Group {
+                            title: "Terminal for the command line";
+                            hint: "Commands typed under the panes (other than cd) run in a terminal window. Leave empty to detect one automatically, or enter the terminal with its execute flag, e.g.  xterm -e  or  konsole -e.";
+                            OpTextField {
+                                text <=> root.terminal;
+                                placeholder-text: "automatic";
+                                accepted(t) => { root.save(); }
+                            }
+                            OpCheckBox {
+                                text: "Keep the terminal open after the command finishes";
+                                checked <=> root.keep-open;
+                            }
+                        }
+                    }
+                }
+
+                // ---------------- File operations ----------------
+                if root.tab == 1: ScrollView {
+                    VerticalLayout {
+                        width: parent.visible-width;
+                        padding: 14px;
+                        padding-right: 22px;
+                        spacing: 12px;
+                        alignment: start;
+                        Group {
+                            title: "Copy and move";
+                            hint: "The Copy / Move dialog can override this for one operation. Owner can only be kept when running as administrator.";
+                            OpCheckBox {
+                                text: "Keep owner and permissions when copying or moving (default)";
+                                checked <=> root.keep-attrs;
+                                toggled => { root.keep-attrs-toggled(root.keep-attrs); }
+                            }
+                        }
+                        Separator { }
+                        Group {
+                            title: "Large files (F4)";
+                            hint: "A text editor is rarely the right tool for a movie or an archive, so F4 asks first when the file is bigger than this.";
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "Ask before editing files larger than";
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                OpTextField {
+                                    width: 80px;
+                                    text <=> root.size-limit;
+                                    input-type: number;
+                                    accepted(t) => { root.save(); }
+                                }
+                                Text {
+                                    text: "MB  (0 = never ask)";
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        Separator { }
+                        Group {
+                            title: "Properties";
+                            hint: "Off (default): the built-in Properties dialog. On: the file manager of the desktop shows its own window; the built-in dialog opens only if that fails. Administrator tabs always use the built-in dialog.";
+                            OpCheckBox {
+                                text: "Use the desktop's properties window (Dolphin, Nautilus...)";
+                                checked <=> root.system-properties;
+                                toggled => { root.system-properties-toggled(root.system-properties); }
+                            }
+                        }
+                    }
+                }
+
+                // ---------------- Appearance ----------------
+                if root.tab == 2: ScrollView {
+                    VerticalLayout {
+                        width: parent.visible-width;
+                        padding: 14px;
+                        padding-right: 22px;
+                        spacing: 12px;
+                        alignment: start;
+                        Group {
+                            title: "Colour theme";
+                            hint: "System follows the desktop (a change needs a restart).";
+                            HorizontalLayout {
+                                ComboBox {
+                                    width: 160px;
+                                    model: ["System", "Light", "Dark"];
+                                    current-index: root.theme-index;
+                                    selected(v) => {
+                                        root.theme-index = self.current-index;
+                                        root.theme-changed(self.current-index);
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                        Separator { }
+                        Group {
+                            title: "Hidden files";
+                            OpCheckBox {
+                                text: "Show hidden files (dotfiles) in both panes";
+                                checked <=> root.show-hidden;
+                                toggled => { root.hidden-changed(root.show-hidden); }
+                            }
+                        }
+                    }
+                }
+
+                // ---------------- Archives ----------------
+                if root.tab == 3: ScrollView {
+                    VerticalLayout {
+                        padding: 12px;
+                        padding-right: 22px;
+                        spacing: 10px;
+                        Hint {
+                            text: "Zip, 7z, tar, tar.gz and gz work without any program. RAR, and tar.bz2 / tar.xz / tar.zst, use programs installed on this computer. Leave a path empty to search the PATH.";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Label { text: "7-Zip:"; }
+                            OpTextField {
+                                text <=> root.sevenz-path;
+                                placeholder-text: "7zz, 7z or 7za (path, optional)";
+                                accepted(t) => { root.check(); }
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Label { text: "unrar:"; }
+                            OpTextField {
+                                text <=> root.unrar-path;
+                                placeholder-text: "unrar (path, optional)";
+                                accepted(t) => { root.check(); }
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            OpButton {
+                                text: "Check";
+                                clicked => { root.check(); }
+                            }
+                        }
+                        Rectangle {
+                            background: Theme.surface-alt;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: Theme.radius;
+                            min-height: 130px;
+                            Text {
+                                x: Theme.pad;
+                                y: Theme.pad;
+                                width: parent.width - 2 * Theme.pad;
+                                text: root.report;
+                                font-family: Theme.mono-font;
+                                font-size: Theme.font-size-small;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.marked-text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Hint {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: "Tick boxes and the Appearance tab apply at once; Save keeps the text fields.";
+                }
+                OpButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                OpButton {
+                    text: "Save";
+                    primary: true;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+    }
+}

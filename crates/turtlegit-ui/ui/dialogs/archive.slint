@@ -1,0 +1,307 @@
+// Archive dialogs (src/features/archive.rs): browse and extract (ArchiveDialog), pack files into
+// an archive (PackDialog).
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+import { ListView, ComboBox } from "std-widgets.slint";
+
+export struct ArchiveRow {
+    name: string,
+    size: string,
+    date: string,
+    /// Ticked for extraction (itself or a folder above it).
+    picked: bool,
+    is-dir: bool,
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    width: 84px;
+}
+
+export component ArchiveDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> archive-name;
+    in-out property <string> dest;
+    in-out property <string> filter;
+    in-out property <bool> overwrite: false;
+    in property <[ArchiveRow]> rows;
+    in-out property <int> cursor: -1;
+    in property <string> status;
+    in property <string> error;
+    in property <bool> busy: false;
+    in property <string> extract-label: "Extract all";
+    callback filter-changed();
+    callback toggle(int);
+    callback extract();
+    callback stop();
+    callback cancelled();
+    /// The Rust side changed the entries: show them.
+    callback refilled();
+    property <int> page-size: 10;
+    property <length> row-h: Theme.row-height;
+
+    title: "Archive: " + root.archive-name;
+    background: Theme.bg;
+    preferred-width: 820px;
+    preferred-height: 600px;
+    min-width: 620px;
+    min-height: 420px;
+    always-on-top: true;
+
+    function goto(i: int) {
+        root.cursor = max(0, min(root.rows.length - 1, i));
+        if root.cursor * root.row-h < -list.content-y {
+            list.content-y = -(root.cursor * root.row-h);
+        } else if (root.cursor + 1) * root.row-h > -list.content-y + list.visible-height {
+            list.content-y = -((root.cursor + 1) * root.row-h - list.visible-height);
+        }
+    }
+    public function focus-list() {
+        list-fs.focus();
+    }
+
+    fs := DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { if !root.busy { root.extract(); } }
+        confirm-enabled: !root.busy;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Filter:"; }
+                OpTextField {
+                    text <=> root.filter;
+                    placeholder-text: "part of a name";
+                    edited(t) => { root.filter-changed(); }
+                    accepted(t) => { root.focus-list(); }
+                    horizontal-stretch: 1;
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: Theme.surface;
+                border-width: list-fs.has-focus ? 2px : 1px;
+                border-color: list-fs.has-focus ? Theme.accent : Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: root.row-h;
+                        background: Theme.header-bg;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 10px;
+                            Rectangle { width: 18px; }
+                            Text { horizontal-stretch: 1; min-width: 60px; text: "Name"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                            Text { width: 80px; text: "Size"; horizontal-alignment: right; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                            Text { width: 130px; text: "Date"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                        }
+                    }
+                    list := ListView {
+                        vertical-stretch: 1;
+                        for r[i] in root.rows: Rectangle {
+                            height: root.row-h;
+                            width: list.visible-width;
+                            background: i == root.cursor ? Theme.cursor-bg
+                                : ta.has-hover ? Theme.surface-alt : transparent;
+                            ta := TouchArea {
+                                clicked => { root.cursor = i; list-fs.focus(); }
+                                double-clicked => { root.cursor = i; root.toggle(i); }
+                            }
+                            HorizontalLayout {
+                                padding-left: Theme.pad;
+                                padding-right: Theme.pad;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 18px;
+                                    Rectangle {
+                                        width: 14px;
+                                        height: 14px;
+                                        border-width: 1px;
+                                        border-radius: 2px;
+                                        border-color: Theme.border;
+                                        background: r.picked ? Theme.accent : Theme.surface;
+                                        Text {
+                                            text: r.picked ? "\u{2713}" : "";
+                                            color: Theme.on-accent;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    TouchArea { clicked => { root.cursor = i; root.toggle(i); } }
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 60px;
+                                    text: r.name;
+                                    font-size: Theme.font-size;
+                                    font-weight: r.is-dir ? 700 : 400;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text { width: 80px; text: r.size; horizontal-alignment: right; font-size: Theme.font-size-small; color: Theme.text-muted; vertical-alignment: center; }
+                                Text { width: 130px; text: r.date; font-size: Theme.font-size-small; color: Theme.text-muted; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Text {
+                    y: 40px;
+                    text: root.busy ? "Reading the archive..." : "Nothing to show.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-size;
+                    horizontal-alignment: center;
+                    x: Theme.pad;
+                    width: parent.width - 2 * Theme.pad;
+                }
+                list-fs := FocusScope {
+                    width: 0;
+                    height: 0;
+                    key-pressed(e) => {
+                        if e.text == Key.UpArrow { root.goto(root.cursor < 0 ? 0 : root.cursor - 1); return accept; }
+                        if e.text == Key.DownArrow { root.goto(root.cursor < 0 ? 0 : root.cursor + 1); return accept; }
+                        if e.text == Key.PageUp { root.goto(root.cursor - root.page-size); return accept; }
+                        if e.text == Key.PageDown { root.goto(root.cursor + root.page-size); return accept; }
+                        if e.text == Key.Home { root.goto(0); return accept; }
+                        if e.text == Key.End { root.goto(root.rows.length - 1); return accept; }
+                        if e.text == " " { if root.cursor >= 0 { root.toggle(root.cursor); root.goto(root.cursor + 1); } return accept; }
+                        return reject;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Extract to:"; }
+                OpTextField {
+                    text <=> root.dest;
+                    invalid: root.error != "";
+                    accepted(t) => { if !root.busy { root.extract(); } }
+                    horizontal-stretch: 1;
+                }
+                OpCheckBox { text: "Overwrite existing files"; checked <=> root.overwrite; }
+            }
+            Text {
+                text: root.error != "" ? root.error : root.status;
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Tick entries to extract only those (Space, or click the box); nothing ticked extracts everything.";
+                    font-size: Theme.font-size-small;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                OpButton { text: "Close"; clicked => { root.cancelled(); } }
+                if !root.busy: OpButton {
+                    text: root.extract-label;
+                    primary: true;
+                    clicked => { root.extract(); }
+                }
+                if root.busy: OpButton {
+                    text: "Stop";
+                    clicked => { root.stop(); }
+                }
+            }
+        }
+    }
+}
+
+export component PackDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> items-text;
+    /// Full path of the archive to create.
+    in-out property <string> path;
+    in-out property <int> format-index: 0;
+    in property <[string]> format-names;
+    in-out property <int> level-index: 2;
+    in property <[string]> level-names;
+    in property <bool> has-level: true;
+    in property <string> status;
+    in property <string> error;
+    in property <bool> busy: false;
+    callback pack();
+    callback stop();
+    callback format-changed();
+    callback cancelled();
+
+    title: "Pack files";
+    background: Theme.bg;
+    preferred-width: 640px;
+    min-width: 520px;
+    always-on-top: true;
+
+    fs := DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { if !root.busy { root.pack(); } }
+        confirm-enabled: !root.busy;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            Text {
+                text: root.items-text;
+                font-size: Theme.font-size;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Archive:"; }
+                OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.path;
+                    invalid: root.error != "";
+                    accepted(t) => { root.pack(); }
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Format:"; }
+                ComboBox {
+                    model: root.format-names;
+                    current-index <=> root.format-index;
+                    selected => { root.format-changed(); }
+                    horizontal-stretch: 1;
+                }
+                Label { text: "Compression:"; width: 100px; }
+                ComboBox {
+                    model: root.level-names;
+                    current-index <=> root.level-index;
+                    enabled: root.has-level;
+                    horizontal-stretch: 1;
+                }
+            }
+            Text {
+                text: root.error != "" ? root.error : root.status;
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                if !root.busy: OpButton { text: "Pack"; primary: true; clicked => { root.pack(); } }
+                if root.busy: OpButton { text: "Stop"; clicked => { root.stop(); } }
+            }
+        }
+    }
+}

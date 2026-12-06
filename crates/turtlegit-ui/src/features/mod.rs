@@ -9,8 +9,10 @@ use crate::app::AppHandle;
 
 pub mod admin_files;
 mod admin_tab;
+pub mod archive;
 mod builtin;
 mod checksum;
+pub mod dircompare;
 pub mod edit;
 pub mod favorites;
 pub mod fileops;
@@ -37,11 +39,16 @@ pub mod git_overlays;
 pub mod git_pull;
 pub mod git_push;
 pub mod git_revert;
+pub mod git_revgraph;
 pub mod git_settings;
 pub mod git_stash;
 pub mod git_switch;
+pub mod multirename;
+pub mod options;
 pub mod properties;
+pub mod search;
 pub mod settings_appearance;
+pub mod sftp;
 pub mod tabs;
 pub mod view_theme;
 pub mod viewer;
@@ -56,6 +63,7 @@ pub fn register_all(
     // one line per feature, e.g.:
     // fileops::register(app, actions, menus);
     viewer::register(app, actions, menus);
+    options::register(app, actions, menus);
     settings_appearance::register(app, actions, menus);
     view_theme::register(app, actions, menus);
     edit::register(app, actions, menus);
@@ -77,12 +85,18 @@ pub fn register_all(
     git_merge::register(app, actions, menus);
     git_stash::register(app, actions, menus);
     git_log::register(app, actions, menus);
+    git_revgraph::register(app, actions, menus);
     git_merge_editor::register(app, actions, menus);
     git_conflicts::register(app, actions, menus);
     git_am::register(app, actions, menus);
     checksum::register(app, actions, menus);
+    search::register(app, actions, menus);
+    multirename::register(app, actions, menus);
+    dircompare::register(app, actions, menus);
+    archive::register(app, actions, menus);
     tabs::register(app, actions, menus);
     favorites::register(app, actions, menus);
+    sftp::register(app, actions, menus);
     admin_tab::register(app, actions, menus);
 }
 

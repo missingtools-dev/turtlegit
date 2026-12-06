@@ -22,8 +22,14 @@ use turtlegit_core::git::status_service::GitStatusService;
 use turtlegit_core::settings::Settings;
 use turtlegit_core::tasks::TaskRunner;
 
+use turtlegit_core::sftp::Target;
+
 use crate::adminhub::AdminHub;
+use crate::sftphub::SftpHub;
 use crate::MainWindow;
+
+/// Side, server and start folder of a pending connect request.
+pub type ConnectRequest = (PaneSide, Target, Option<PathBuf>);
 
 #[derive(Clone)]
 pub struct AppHandle {
@@ -32,10 +38,14 @@ pub struct AppHandle {
     pub runner: Arc<TaskRunner>,
     pub settings: Arc<Mutex<Settings>>,
     pending_reveal: Arc<Mutex<Option<(PaneSide, PathBuf)>>>,
+    pending_goto: Arc<Mutex<Option<(PaneSide, PathBuf)>>>,
+    pending_connect: Arc<Mutex<Option<ConnectRequest>>>,
     git_status: GitStatusService,
     git_refreshed: Arc<Coalescer>,
     /// Administrator sessions of the panes' active tabs (see `adminhub.rs`).
     pub admin: AdminHub,
+    /// SFTP sessions of the panes' active tabs (see `sftphub.rs`).
+    pub sftp: SftpHub,
 }
 
 impl AppHandle {
@@ -71,9 +81,12 @@ impl AppHandle {
             runner,
             settings,
             pending_reveal: Arc::default(),
+            pending_goto: Arc::default(),
+            pending_connect: Arc::default(),
             git_status,
             git_refreshed,
             admin: AdminHub::new(),
+            sftp: SftpHub::default(),
         }
     }
 
@@ -128,6 +141,32 @@ impl AppHandle {
         if let Ok(mut p) = self.pending_reveal.lock() {
             *p = Some((side, path.to_path_buf()));
         }
+    }
+
+    /// Show `path` in `side`: a folder is opened, a file's folder is opened with the cursor on it.
+    pub fn goto(&self, side: PaneSide, path: &Path) {
+        if let Ok(mut p) = self.pending_goto.lock() {
+            *p = Some((side, path.to_path_buf()));
+        }
+        self.pane_command("goto");
+    }
+
+    /// Open a tab on the SFTP server `target` in the pane `side` (at `path`, else the home folder).
+    pub fn request_connect(&self, side: PaneSide, target: Target, path: Option<PathBuf>) {
+        if let Ok(mut p) = self.pending_connect.lock() {
+            *p = Some((side, target, path));
+        }
+        self.pane_command("sftp-connect");
+    }
+
+    /// For the pane controller: take the pending [`AppHandle::request_connect`] request.
+    pub fn take_pending_connect(&self) -> Option<ConnectRequest> {
+        self.pending_connect.lock().ok().and_then(|mut p| p.take())
+    }
+
+    /// For the pane controller: take the pending [`AppHandle::goto`] request.
+    pub fn take_pending_goto(&self) -> Option<(PaneSide, PathBuf)> {
+        self.pending_goto.lock().ok().and_then(|mut p| p.take())
     }
 
     /// The pending reveal request without taking it.

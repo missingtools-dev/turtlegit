@@ -24,3 +24,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends xclip \
 RUN apt-get update && apt-get install -y --no-install-recommends rpm file \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /work
+# 7-Zip: lets the archive tests exercise the external-tool paths (`7zz`/`7z`); the app only uses it when present.
+RUN apt-get update && apt-get install -y --no-install-recommends 7zip \
+    && rm -rf /var/lib/apt/lists/*
+# OpenSSH client + server: the SFTP tests start a private unprivileged sshd (skipped when missing).
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client openssh-server libnss-wrapper \
+    && rm -rf /var/lib/apt/lists/*

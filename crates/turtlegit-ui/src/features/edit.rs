@@ -5,7 +5,7 @@
 //!   editor from the settings / `$VISUAL` / `$EDITOR` / desktop default.
 //! - `file.open` (Ctrl+Shift+O): open the first target with the desktop default
 //!   application (`xdg-open`); directories are allowed.
-//! - `settings.editor` (Ctrl+Shift+E): the "Integration" dialog: editor command, and the
+//! - `settings.editor` (Ctrl+Shift+E): the Options window on its Integrations tab: editor command, and the
 //!   terminal used by the command line (+ keep it open after the command ends).
 //!
 //! Launch errors (no terminal for a terminal editor, program missing) are shown
@@ -19,14 +19,13 @@ use turtlegit_core::actions::{
     Action, ActionContext, ActionError, ActionId, ActionRegistry, ActionResult, Key, KeyBinding,
 };
 use turtlegit_core::external::{
-    describe_editor, edit_check, edit_file, editor_setting_to_save, format_command,
-    large_file_warning, open_default, resolve_editor, resolve_editor_from_env,
+    describe_editor, edit_check, edit_file, editor_setting_to_save, large_file_warning,
+    open_default, resolve_editor,
 };
 use turtlegit_core::menu::ContextMenuRegistry;
 use turtlegit_core::settings::DEFAULT_EDIT_SIZE_LIMIT_MB;
 
 use crate::app::AppHandle;
-use crate::EditorSettingsDialog;
 
 pub const EDIT: ActionId = ActionId("file.edit");
 pub const OPEN: ActionId = ActionId("file.open");
@@ -94,11 +93,10 @@ pub fn register(app: &AppHandle, actions: &mut ActionRegistry, _menus: &mut Cont
         Action::new(SETTINGS_EDITOR, "Integration…", {
             let app = app.clone();
             move |_| {
-                show_editor_dialog(&app).map_err(|e| {
-                    let msg = format!("Cannot open editor settings: {e}");
-                    app.set_status(msg.clone());
-                    ActionError::Failed(msg)
-                })
+                crate::features::options::open_action(
+                    &app,
+                    crate::features::options::TAB_INTEGRATIONS,
+                )
             }
         })
         .with_shortcut(KeyBinding {
@@ -230,159 +228,8 @@ pub fn editor_info(
     describe_editor(&resolve_editor(user.as_deref(), visual, editor))
 }
 
-fn env_editor(var: &str) -> Option<String> {
+pub(crate) fn env_editor(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|s| !s.trim().is_empty())
-}
-
-fn show_editor_dialog(app: &AppHandle) -> Result<(), slint::PlatformError> {
-    let setting = app.settings.lock().ok().and_then(|s| s.editor.clone());
-    let default_cmd = resolve_editor_from_env(None);
-    let default_text = format_command(&default_cmd);
-    let (visual, editor) = (env_editor("VISUAL"), env_editor("EDITOR"));
-    let info = {
-        let (v, e) = (visual.clone(), editor.clone());
-        move |field: &str, default_text: &str| {
-            editor_info(field, default_text, v.as_deref(), e.as_deref())
-        }
-    };
-
-    let dlg = crate::theme::themed(EditorSettingsDialog::new())?;
-    let start = format_command(&resolve_editor_from_env(setting.as_deref()));
-    dlg.set_info(info(&start, &default_text).into());
-    dlg.set_default_info(describe_editor(&default_cmd).into());
-    dlg.set_editor(start.into());
-    {
-        let (term, keep) = app
-            .settings
-            .lock()
-            .map(|s| (s.terminal.clone().unwrap_or_default(), s.terminal_keep_open))
-            .unwrap_or_default();
-        dlg.set_terminal(term.into());
-        dlg.set_keep_open(keep);
-        dlg.set_keep_attrs(
-            app.settings
-                .lock()
-                .map(|s| s.transfer_keep_attrs)
-                .unwrap_or(true),
-        );
-    }
-    dlg.set_size_limit(
-        app.settings
-            .lock()
-            .map_or(DEFAULT_EDIT_SIZE_LIMIT_MB, |s| s.edit_size_limit_mb)
-            .to_string()
-            .into(),
-    );
-    dlg.set_system_properties(
-        app.settings
-            .lock()
-            .map(|s| s.system_properties)
-            .unwrap_or(false),
-    );
-    dlg.on_system_properties_toggled({
-        let (weak, app) = (dlg.as_weak(), app.clone());
-        move |on| {
-            let saved = match app.settings.lock() {
-                Ok(mut s) => {
-                    s.system_properties = on;
-                    s.save().map_err(|e| e.to_string())
-                }
-                Err(_) => Err("settings are unavailable".to_string()),
-            };
-            if let (Err(e), Some(d)) = (saved, weak.upgrade()) {
-                d.set_error(format!("Could not save settings: {e}").into());
-            }
-        }
-    });
-    dlg.on_keep_attrs_toggled({
-        let (weak, app) = (dlg.as_weak(), app.clone());
-        move |on| {
-            let saved = match app.settings.lock() {
-                Ok(mut s) => {
-                    s.transfer_keep_attrs = on;
-                    s.save().map_err(|e| e.to_string())
-                }
-                Err(_) => Err("settings are unavailable".to_string()),
-            };
-            if let (Err(e), Some(d)) = (saved, weak.upgrade()) {
-                d.set_error(format!("Could not save settings: {e}").into());
-            }
-        }
-    });
-
-    dlg.on_edited({
-        let (weak, dt, info) = (dlg.as_weak(), default_text.clone(), info.clone());
-        move |t| {
-            if let Some(d) = weak.upgrade() {
-                d.set_info(info(&t, &dt).into());
-                d.set_error("".into());
-            }
-        }
-    });
-    dlg.on_reset({
-        let (weak, dt, info) = (dlg.as_weak(), default_text.clone(), info.clone());
-        move || {
-            if let Some(d) = weak.upgrade() {
-                d.set_editor(dt.clone().into());
-                d.set_info(info(&dt, &dt).into());
-                d.set_error("".into());
-            }
-        }
-    });
-    dlg.on_cancel({
-        let weak = dlg.as_weak();
-        move || {
-            if let Some(d) = weak.upgrade() {
-                let _ = d.hide();
-            }
-        }
-    });
-    dlg.on_save({
-        let (weak, app) = (dlg.as_weak(), app.clone());
-        move |t| {
-            let value = editor_setting_to_save(&t, &default_text);
-            let (term, keep, limit) = weak
-                .upgrade()
-                .map(|d| {
-                    (
-                        d.get_terminal().to_string(),
-                        d.get_keep_open(),
-                        d.get_size_limit().to_string(),
-                    )
-                })
-                .unwrap_or_default();
-            let Ok(limit) = limit.trim().parse::<u64>() else {
-                if let Some(d) = weak.upgrade() {
-                    d.set_error(
-                        "The size limit must be a whole number of MB (0 = never ask)".into(),
-                    );
-                }
-                return;
-            };
-            let saved = match app.settings.lock() {
-                Ok(mut s) => {
-                    s.editor = value.clone();
-                    s.terminal = Some(term.trim().to_string()).filter(|t| !t.is_empty());
-                    s.terminal_keep_open = keep;
-                    s.edit_size_limit_mb = limit;
-                    s.save().map_err(|e| e.to_string())
-                }
-                Err(_) => Err("settings are unavailable".to_string()),
-            };
-            let Some(d) = weak.upgrade() else { return };
-            match saved {
-                Ok(()) => {
-                    app.set_status(match value {
-                        Some(v) => format!("Editor set to {v}"),
-                        None => "Editor reset to the default".to_string(),
-                    });
-                    let _ = d.hide();
-                }
-                Err(e) => d.set_error(format!("Could not save settings: {e}").into()),
-            }
-        }
-    });
-    dlg.show()
 }
 
 #[cfg(test)]

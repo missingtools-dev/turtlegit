@@ -1,0 +1,703 @@
+// Revision graph window (src/features/git_revgraph.rs, action git.revgraph).
+// The Rust side computes the layout (turtlegit_core::git::revgraph_view); this file only draws it:
+// edges as one Path per colour, a box per node, one text line per ref inside the box.
+// Callbacks: preset(int), set-fold(int), set-limit(int), filter-edited(string), toggled(),
+// zoom(int) (-1 / +1), refresh(), node-clicked(int), follow(int), stop-follow(), copy-hash(),
+// act(int) (1 branch, 2 tag, 3 switch, 4 revert, 5 cherry-pick, 6 reset, 7 compare, 8 show in log; the numbers of the
+// Log window), prompt-ok(), prompt-cancel(), revert-accepted(), revert-cancelled(), close-clicked().
+// Prompt properties as in the Log window: prompt-kind (0 none, 1 branch, 2 tag, 3 reset), prompt-title,
+// prompt-name, prompt-message, prompt-flag, prompt-mode, prompt-confirm, prompt-error.
+import { ScrollView, ComboBox } from "std-widgets.slint";
+import { Theme } from "../widgets/theme.slint";
+import { GitTheme } from "../widgets/gittheme.slint";
+import { OpButton, OpCheckBox, OpTextField, DialogScope } from "fileop_parts.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+
+export struct GBox {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    color: int,
+    dim: bool,
+    node: int,
+}
+
+export struct GLine {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    text: string,
+    kind: int,
+    branch: int,
+    dim: bool,
+    node: int,
+}
+
+export struct GPath {
+    commands: string,
+    color: int,
+    dim: bool,
+}
+
+/// Straight vertical connection (centre line x, from y, height).
+export struct GSeg {
+    x: length,
+    y: length,
+    h: length,
+    color: int,
+    dim: bool,
+}
+
+export struct GLabel {
+    x: length,
+    y: length,
+    text: string,
+    dim: bool,
+}
+
+export struct FollowRow {
+    label: string,
+    branch: int,
+}
+
+export component GitRevGraphWindow inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <string> heading;
+    in property <string> status;
+    in property <bool> busy;
+    in property <[GBox]> boxes;
+    in property <[GLine]> lines;
+    in property <[GPath]> paths;
+    in property <[GSeg]> segs;
+    in property <[GSeg]> hl-segs;
+    in property <[GLabel]> labels;
+    in property <length> canvas-w: 400px;
+    in property <length> canvas-h: 300px;
+    in property <float> zoom: 1.0;
+    /// Selected node (set by Rust without re-laying out, so a double-click still hits one item).
+    in property <int> selected-node: -1;
+    /// Second selected box (the other end of a selected connection).
+    in property <int> selected-node-b: -1;
+    /// Connections of the selection, drawn thicker on top.
+    in property <[GPath]> hl-paths;
+    /// Scroll position of the canvas (Rust sets it to keep the pointer anchored when zooming).
+    in-out property <length> pan-x;
+    in-out property <length> pan-y;
+    in property <int> preset: 0;
+    in-out property <bool> remotes: true;
+    in-out property <bool> tags: true;
+    in-out property <bool> collapse: true;
+    in-out property <bool> collapse-merges: true;
+    in-out property <bool> hide-deleted: true;
+    in-out property <int> fold-index: 0;
+    in-out property <int> limit-index: 1;
+    in-out property <string> filter-text;
+    in property <bool> following;
+    in property <string> following-text;
+    // detail panel
+    in property <bool> has-detail;
+    in property <bool> d-can-copy: true;
+    in property <string> d-hash;
+    in property <string> d-subject;
+    in property <string> d-meta;
+    in property <string> d-branch;
+    in property <string> d-began;
+    in property <string> d-merged;
+    in property <[FollowRow]> follow-rows;
+    /// A git action is running or a prompt is open: the action buttons are disabled.
+    in property <bool> acting;
+    /// A second box was Ctrl+clicked: "Compare" is possible.
+    in property <bool> can-compare;
+    /// Ctrl+clicked boxes besides the selected one (cherry-pick and revert take all of them).
+    in property <bool> multi;
+    in property <string> multi-text;
+    /// Per node: is it one of the Ctrl+clicked boxes.
+    in property <[bool]> picked;
+    in property <string> compare-text;
+    in-out property <int> prompt-kind: 0;
+    in property <string> prompt-title;
+    in-out property <string> prompt-name;
+    in-out property <string> prompt-message;
+    in-out property <bool> prompt-flag: false;
+    in-out property <int> prompt-mode: 1;
+    in-out property <string> prompt-confirm;
+    in property <string> prompt-error;
+    in property <bool> revert-visible: false;
+    in property <string> revert-title;
+    in property <string> revert-text;
+    in-out property <bool> revert-no-commit: false;
+    callback act(int);
+    callback prompt-ok();
+    callback prompt-cancel();
+    callback revert-accepted();
+    callback revert-cancelled();
+    callback preset-chosen(int);
+    callback set-fold(int);
+    callback set-limit(int);
+    callback filter-edited(string);
+    callback toggled();
+    callback zoom-step(int);
+    /// visible size of the canvas area: pick the zoom that shows the whole diagram
+    callback fit(length, length);
+    callback refresh();
+    callback node-clicked(int);
+    /// pointer in canvas coordinates, Ctrl held (picks the second box to compare)
+    callback canvas-clicked(length, length, bool);
+    callback canvas-double-clicked(length, length);
+    /// direction (+1 in / -1 out), pointer in canvas coordinates, pointer in the viewport
+    callback zoom-at(int, length, length, length, length);
+    callback follow(int);
+    callback stop-follow();
+    callback copy-hash();
+    callback close-clicked();
+
+    title: "Revision graph";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 1240px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 420px;
+
+    pure function branch-color(i: int) -> color {
+        return GitTheme.branch-color(i);
+    }
+
+    // hidden TextInput: the only way to reach the clipboard from Slint
+    public function copy-to-clipboard(text: string) {
+        clipper.text = text;
+        clipper.select-all();
+        clipper.copy();
+    }
+    clipper := TextInput {
+        x: -10px;
+        y: -10px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        enabled: false;
+    }
+
+    DialogScope {
+        init => { self.focus(); }
+        cancel => {
+            if root.revert-visible { root.revert-cancelled(); }
+            else if root.prompt-kind != 0 { root.prompt-cancel(); }
+            else if root.following { root.stop-follow(); }
+            else { root.close-clicked(); }
+        }
+        confirm => { if root.prompt-kind != 0 && !root.revert-visible { root.prompt-ok(); } }
+        confirm-enabled: root.prompt-kind != 0;
+        VerticalLayout {
+            padding: 10px;
+            spacing: 6px;
+            // ---- view presets and filters ----
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: "View:";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                OpButton {
+                    text: "Full (TortoiseGit-like)";
+                    primary: root.preset == 0;
+                    clicked => { root.preset-chosen(0); }
+                }
+                OpButton {
+                    text: "Compact";
+                    primary: root.preset == 1;
+                    clicked => { root.preset-chosen(1); }
+                }
+                OpButton {
+                    text: "Branch points only";
+                    primary: root.preset == 2;
+                    clicked => { root.preset-chosen(2); }
+                }
+                Rectangle { width: 10px; }
+                OpButton {
+                    text: "Refresh";
+                    enabled: !root.busy;
+                    clicked => { root.refresh(); }
+                }
+                Rectangle { width: 10px; }
+                Text {
+                    text: "Zoom:";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                OpButton {
+                    text: "-";
+                    min-width: 30px;
+                    clicked => { root.zoom-step(-1); }
+                }
+                Text {
+                    text: round(root.zoom * 100) + "%";
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    min-width: 40px;
+                }
+                OpButton {
+                    text: "+";
+                    min-width: 30px;
+                    clicked => { root.zoom-step(1); }
+                }
+                OpButton {
+                    text: "Fit";
+                    clicked => { root.fit(sv.visible-width, sv.visible-height); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                OpCheckBox {
+                    text: "Remote branches";
+                    checked <=> root.remotes;
+                    toggled => { root.toggled(); }
+                }
+                OpCheckBox {
+                    text: "Tags";
+                    checked <=> root.tags;
+                    toggled => { root.toggled(); }
+                }
+                OpCheckBox {
+                    text: "Collapse plain commits";
+                    checked <=> root.collapse;
+                    toggled => { root.toggled(); }
+                }
+                OpCheckBox {
+                    text: "Collapse plain merges";
+                    checked <=> root.collapse-merges;
+                    toggled => { root.toggled(); }
+                }
+                OpCheckBox {
+                    text: "Hide deleted branches";
+                    checked <=> root.hide-deleted;
+                    toggled => { root.toggled(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                Text {
+                    text: "Fold merged branches up to";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: ["off", "1 commit", "2 commits", "3 commits", "5 commits", "8 commits"];
+                    current-index: root.fold-index;
+                    selected => { root.set-fold(self.current-index); }
+                }
+                Text {
+                    text: "Load";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                ComboBox {
+                    model: ["500", "2000", "5000", "20000"];
+                    current-index: root.limit-index;
+                    selected => { root.set-limit(self.current-index); }
+                }
+                Text {
+                    text: "commits";
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                OpTextField {
+                    text <=> root.filter-text;
+                    placeholder-text: "Only branches matching...";
+                    min-width: 180px;
+                    edited(t) => { root.filter-edited(t); }
+                    accepted(t) => { root.filter-edited(t); }
+                }
+            }
+            if root.following: Rectangle {
+                height: 26px;
+                background: GitTheme.banner-ok-bg;
+                border-radius: Theme.radius;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: root.following-text;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    OpButton {
+                        horizontal-stretch: 0;
+                        width: 120px;
+                        text: "Stop following";
+                        clicked => { root.stop-follow(); }
+                    }
+                }
+            }
+            // ---- graph and details ----
+            HorizontalLayout {
+                spacing: 8px;
+                vertical-stretch: 1;
+                Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
+                    sv := ScrollView {
+                        content-x <=> root.pan-x;
+                        content-y <=> root.pan-y;
+                        content-width: root.canvas-w;
+                        content-height: root.canvas-h;
+                        Rectangle {
+                            width: root.canvas-w;
+                            height: root.canvas-h;
+                            background: Theme.surface;
+                            for p in root.paths: Path {
+                                x: 0px;
+                                y: 0px;
+                                width: root.canvas-w;
+                                height: root.canvas-h;
+                                viewbox-width: root.canvas-w / 1px;
+                                viewbox-height: root.canvas-h / 1px;
+                                commands: p.commands;
+                                stroke: root.branch-color(p.color);
+                                stroke-width: 2px * root.zoom;
+                                opacity: p.dim ? 0.18 : 0.9;
+                            }
+                            for sg in root.segs: Rectangle {
+                                x: sg.x - self.width / 2;
+                                y: sg.y;
+                                width: max(1px, 2px * root.zoom);
+                                height: sg.h;
+                                background: root.branch-color(sg.color);
+                                opacity: sg.dim ? 0.18 : 0.9;
+                            }
+                            for p in root.hl-paths: Path {
+                                x: 0px;
+                                y: 0px;
+                                width: root.canvas-w;
+                                height: root.canvas-h;
+                                viewbox-width: root.canvas-w / 1px;
+                                viewbox-height: root.canvas-h / 1px;
+                                commands: p.commands;
+                                stroke: root.branch-color(p.color);
+                                stroke-width: 5px * root.zoom;
+                            }
+                            for sg in root.hl-segs: Rectangle {
+                                x: sg.x - self.width / 2;
+                                y: sg.y;
+                                width: max(2px, 5px * root.zoom);
+                                height: sg.h;
+                                background: root.branch-color(sg.color);
+                            }
+                            for l in root.labels: Rectangle {
+                                x: l.x - self.width / 2;
+                                y: l.y - self.height / 2;
+                                width: lt.preferred-width + 8px;
+                                height: lt.preferred-height + 2px;
+                                background: Theme.surface;
+                                border-radius: 3px;
+                                opacity: l.dim ? 0.25 : 1;
+                                lt := Text {
+                                    text: l.text;
+                                    color: Theme.text-muted;
+                                    font-size: Theme.font-size * 0.85 * root.zoom;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            for b in root.boxes: Rectangle {
+                                x: b.x;
+                                y: b.y;
+                                width: b.w;
+                                height: b.h;
+                                background: Theme.surface-alt;
+                                border-radius: 5px;
+                                border-width: (b.node == root.selected-node || b.node == root.selected-node-b || root.picked[b.node]) ? 4px : 2px;
+                                border-color: (b.node == root.selected-node || b.node == root.selected-node-b || root.picked[b.node]) ? Theme.accent : root.branch-color(b.color);
+                                opacity: b.dim ? 0.3 : 1;
+                            }
+                            for l in root.lines: Rectangle {
+                                x: l.x;
+                                y: l.y;
+                                width: l.w;
+                                height: l.h;
+                                opacity: l.dim ? 0.3 : 1;
+                                Rectangle {
+                                    visible: l.kind <= 3;
+                                    x: 0px;
+                                    y: 1px;
+                                    width: min(parent.width, tx.preferred-width + 12px);
+                                    height: parent.height - 2px;
+                                    border-radius: 4px;
+                                    background: GitTheme.badge-bg(l.kind);
+                                }
+                                tx := Text {
+                                    x: l.kind <= 3 ? 6px : 2px;
+                                    width: parent.width - self.x - 2px;
+                                    height: parent.height;
+                                    text: l.text;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    font-size: Theme.font-size * root.zoom;
+                                    font-weight: l.kind == 0 ? 700 : 400;
+                                    color: l.kind <= 3 ? GitTheme.badge-fg(l.kind)
+                                        : l.kind == 5 ? GitTheme.link
+                                        : Theme.text-muted;
+                                }
+                            }
+                            // Whole canvas: drag with the left button pans, Ctrl+wheel zooms, a click or
+                            // double-click is hit-tested in Rust. The grab point stays under the pointer.
+                            canvas-ta := TouchArea {
+                                property <length> grab-x;
+                                property <length> grab-y;
+                                property <bool> dragged;
+                                property <bool> ctrl;
+                                mouse-cursor: self.pressed && self.dragged ? MouseCursor.grabbing : MouseCursor.default;
+                                pointer-event(e) => {
+                                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                        self.grab-x = self.mouse-x;
+                                        self.grab-y = self.mouse-y;
+                                        self.dragged = false;
+                                        self.ctrl = e.modifiers.control;
+                                    }
+                                }
+                                moved => {
+                                    if self.pressed {
+                                        if abs(self.mouse-x - self.grab-x) > 4px || abs(self.mouse-y - self.grab-y) > 4px {
+                                            self.dragged = true;
+                                        }
+                                        if self.dragged {
+                                            sv.content-x = clamp(sv.content-x + (self.mouse-x - self.grab-x), min(0px, sv.visible-width - root.canvas-w), 0px);
+                                            sv.content-y = clamp(sv.content-y + (self.mouse-y - self.grab-y), min(0px, sv.visible-height - root.canvas-h), 0px);
+                                        }
+                                    }
+                                }
+                                clicked => {
+                                    if !self.dragged { root.canvas-clicked(self.mouse-x, self.mouse-y, self.ctrl); }
+                                }
+                                double-clicked => {
+                                    if !self.dragged { root.canvas-double-clicked(self.mouse-x, self.mouse-y); }
+                                }
+                                scroll-event(e) => {
+                                    if e.modifiers.control {
+                                        if e.delta-y != 0px {
+                                            root.zoom-at(e.delta-y > 0px ? 1 : -1, self.mouse-x, self.mouse-y, self.mouse-x + sv.content-x, self.mouse-y + sv.content-y);
+                                        }
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+                    }
+                }
+                // detail panel
+                Rectangle {
+                    width: 300px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        alignment: start;
+                        if !root.has-detail: Text {
+                            text: "Click a box to see its commit.\nDouble-click a branch name to follow it from where it began to where it merged.";
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                        if root.has-detail: VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: root.d-hash;
+                                color: Theme.text-muted;
+                                font-family: "monospace";
+                                wrap: char-wrap;
+                            }
+                            Text {
+                                text: root.d-subject;
+                                color: Theme.text;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.d-meta;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.d-branch;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            if root.d-began != "": Text {
+                                text: root.d-began;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            if root.d-merged != "": Text {
+                                text: root.d-merged;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            for r in root.follow-rows: OpButton {
+                                text: r.label;
+                                clicked => { root.follow(r.branch); }
+                            }
+                            if root.d-can-copy && root.prompt-kind == 0: VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "Actions";
+                                    color: Theme.text-muted;
+                                    font-weight: 700;
+                                }
+                                OpButton {
+                                    text: "Copy hash";
+                                    clicked => { root.copy-hash(); }
+                                }
+                                OpButton {
+                                    text: "Switch to this";
+                                    enabled: !root.acting && !root.multi;
+                                    clicked => { root.act(3); }
+                                }
+                                OpButton {
+                                    text: "Create branch here...";
+                                    enabled: !root.acting && !root.multi;
+                                    clicked => { root.act(1); }
+                                }
+                                OpButton {
+                                    text: "Create tag here...";
+                                    enabled: !root.acting && !root.multi;
+                                    clicked => { root.act(2); }
+                                }
+                                if root.multi: Text {
+                                    text: root.multi-text + ": cherry-pick and revert take all of them";
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+                                OpButton {
+                                    text: "Cherry-pick";
+                                    enabled: !root.acting;
+                                    clicked => { root.act(5); }
+                                }
+                                OpButton {
+                                    text: "Revert...";
+                                    enabled: !root.acting;
+                                    clicked => { root.act(4); }
+                                }
+                                OpButton {
+                                    text: "Reset current branch to here...";
+                                    enabled: !root.acting && !root.multi;
+                                    clicked => { root.act(6); }
+                                }
+                                OpButton {
+                                    text: "Show in log";
+                                    enabled: !root.multi;
+                                    clicked => { root.act(8); }
+                                }
+                                if root.can-compare: OpButton {
+                                    text: root.compare-text;
+                                    primary: true;
+                                    clicked => { root.act(7); }
+                                }
+                                if !root.can-compare: Text {
+                                    text: "Ctrl+click more boxes to pick several (cherry-pick, revert) or one more to compare.";
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if root.prompt-kind != 0: VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: root.prompt-title;
+                                    color: Theme.text;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                                if root.prompt-kind == 3: ComboBox {
+                                    model: ["Soft (keep index and files)", "Mixed (reset index)", "Hard (discard all changes)"];
+                                    current-index <=> root.prompt-mode;
+                                }
+                                if root.prompt-kind == 3 && root.prompt-mode == 2: OpTextField {
+                                    text <=> root.prompt-confirm;
+                                    placeholder-text: "Type RESET to confirm";
+                                    accepted(t) => { root.prompt-ok(); }
+                                }
+                                if root.prompt-kind != 3: OpTextField {
+                                    text <=> root.prompt-name;
+                                    placeholder-text: root.prompt-kind == 1 ? "Branch name" : "Tag name";
+                                    init => { self.focus-input(); }
+                                    accepted(t) => { root.prompt-ok(); }
+                                }
+                                if root.prompt-kind == 2: OpTextField {
+                                    text <=> root.prompt-message;
+                                    placeholder-text: "Message (optional: annotated tag)";
+                                    accepted(t) => { root.prompt-ok(); }
+                                }
+                                if root.prompt-kind == 1: OpCheckBox {
+                                    text: "Switch to it";
+                                    checked <=> root.prompt-flag;
+                                }
+                                if root.prompt-error != "": Text {
+                                    text: root.prompt-error;
+                                    color: GitTheme.failure;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    OpButton {
+                                        text: "OK";
+                                        primary: true;
+                                        clicked => { root.prompt-ok(); }
+                                    }
+                                    OpButton {
+                                        text: "Cancel";
+                                        clicked => { root.prompt-cancel(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.busy ? "Loading..." : root.status;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                OpButton {
+                    text: "Close";
+                    primary: true;
+                    clicked => { root.close-clicked(); }
+                }
+            }
+        }
+    }
+
+    if root.revert-visible: ConfirmOverlay {
+        width: root.width;
+        height: root.height;
+        title: root.revert-title;
+        text: root.revert-text;
+        ok-label: "Revert";
+        danger: false;
+        ok-primary: true;
+        option-label: "Do not commit automatically (stage the changes only)";
+        option-checked <=> root.revert-no-commit;
+        accepted => { root.revert-accepted(); }
+        cancelled => { root.revert-cancelled(); }
+    }
+}

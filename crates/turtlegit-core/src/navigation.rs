@@ -348,6 +348,37 @@ impl PaneState {
         self.source.is_admin()
     }
 
+    pub fn is_remote(&self) -> bool {
+        self.source.is_remote()
+    }
+
+    /// A tab whose folders are listed on a worker thread (administrator or SFTP).
+    pub fn is_async(&self) -> bool {
+        self.source.is_admin() || self.source.is_remote()
+    }
+
+    /// Open a tab on an SFTP server with `entries` of `dir` already listed.
+    pub fn open_remote(
+        session: std::sync::Arc<crate::sftp::Session>,
+        dir: &Path,
+        entries: Vec<FsEntry>,
+        options: ListOptions,
+    ) -> Self {
+        let mut s = Self {
+            id: NEXT_STATE_ID.fetch_add(1, Ordering::Relaxed),
+            source: ListSource::Remote(session),
+            dir: dir.to_path_buf(),
+            entries,
+            options,
+            selection: Selection::new(),
+            history: History::new(dir.to_path_buf()),
+            dir_sizes: Default::default(),
+            dir_mtime: None,
+        };
+        s.sync_selection();
+        s
+    }
+
     /// Re-read the current directory keeping cursor and marks by name. When the
     /// directory vanished, move to the nearest existing ancestor; returns that
     /// new directory in this case.
@@ -380,7 +411,7 @@ impl PaneState {
     /// (cheap poll for auto-refresh).
     pub fn changed_on_disk(&self) -> bool {
         // An administrator tab is refreshed after its own operations, not by polling.
-        !self.source.is_admin() && mtime_of(&self.dir) != self.dir_mtime
+        !self.is_async() && mtime_of(&self.dir) != self.dir_mtime
     }
 
     /// Go to the parent directory with the cursor on the one we came from.

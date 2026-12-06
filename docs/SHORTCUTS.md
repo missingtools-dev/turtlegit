@@ -9,6 +9,8 @@ Do not edit by hand.
 | Ctrl+; | `app.focus-command` | Command line | `features/builtin.rs` |
 | F9 | `app.menu` | Commands | `features/builtin.rs` |
 | F10 | `app.quit` | Quit | `features/builtin.rs` |
+| Alt+F9 | `archive.browse` | Browse archive... | `features/archive.rs` |
+| Alt+F5 | `archive.pack` | Pack... | `features/archive.rs` |
 | Ctrl+C | `file.clip-copy` | Copy to clipboard | `features/fileops/mod.rs` |
 | Ctrl+X | `file.clip-cut` | Cut to clipboard | `features/fileops/mod.rs` |
 | Ctrl+Shift+X | `file.compare` | Compare files | `features/git_diff.rs` |
@@ -20,6 +22,7 @@ Do not edit by hand.
 | F4 | `file.edit` | Edit | `features/edit.rs` |
 | F7 | `file.mkdir` | New folder | `features/fileops/mod.rs` |
 | F6 | `file.move` | Move | `features/fileops/mod.rs` |
+| Ctrl+M | `file.multirename` | Multi-rename... | `features/multirename.rs` |
 | Shift+F4 | `file.newfile` | New file | `features/fileops/mod.rs` |
 | Ctrl+Shift+O | `file.open` | Open with default application | `features/edit.rs` |
 | Ctrl+V | `file.paste` | Paste | `features/fileops/mod.rs` |
@@ -42,6 +45,7 @@ Do not edit by hand.
 | Ctrl+Shift+L | `git.pull` | Git Pull... | `features/git_pull.rs` |
 | Ctrl+Shift+P | `git.push` | Git Push... | `features/git_push.rs` |
 | Ctrl+Shift+R | `git.resolve` | Open merge editor... | `features/git_merge_editor.rs` |
+| Ctrl+Shift+Q | `git.revgraph` | Revision graph | `features/git_revgraph.rs` |
 | Ctrl+Shift+T | `git.settings` | Repository settings... | `features/git_settings.rs` |
 | Ctrl+Shift+H | `git.stash` | Stash changes... | `features/git_stash.rs` |
 | Ctrl+Shift+J | `git.stash-list` | Stash list... | `features/git_stash.rs` |
@@ -56,6 +60,7 @@ Do not edit by hand.
 | Ctrl+R | `pane.refresh` | Refresh | `features/builtin.rs` |
 | Ctrl+U | `pane.swap` | Swap panes | `features/builtin.rs` |
 | Ctrl+H | `pane.toggle-hidden` | Show/hide hidden files | `features/builtin.rs` |
+| Alt+F7 | `search.find` | Search files... | `features/search.rs` |
 | Ctrl+Shift+E | `settings.editor` | Integration… | `features/edit.rs` |
 | Ctrl+Shift+U | `tab.admin` | Administrator mode for this tab | `features/admin_tab.rs` |
 | Ctrl+W | `tabs.close` | Close tab | `features/tabs.rs` |
@@ -75,24 +80,34 @@ Do not edit by hand.
 | Ctrl+Tab | `tabs.next` | Next tab | `features/tabs.rs` |
 | Ctrl+Enter | `tabs.open-dir` | Open folder in new tab | `features/tabs.rs` |
 | Ctrl+Shift+Tab | `tabs.prev` | Previous tab | `features/tabs.rs` |
+| Shift+F2 | `tools.compare-dirs` | Compare directories... | `features/dircompare.rs` |
 | Ctrl+Shift+Y | `view.theme` | Toggle theme | `features/view_theme.rs` |
+| - | `archive.extract-here` | Extract here | `features/archive.rs` |
+| - | `archive.extract-other` | Extract to other pane | `features/archive.rs` |
 | - | `checksum.crc32` | CRC-32 | `features/checksum.rs` |
 | - | `checksum.md5` | MD5 | `features/checksum.rs` |
 | - | `checksum.sha1` | SHA-1 | `features/checksum.rs` |
 | - | `checksum.sha256` | SHA-256 | `features/checksum.rs` |
 | - | `fav.manage` | Manage favorites... | `features/favorites.rs` |
+| - | `file.compare-marked` | Compare files by content | `features/builtin.rs` |
+| - | `file.multirename-undo` | Undo last multi-rename | `features/multirename.rs` |
 | - | `git.abort` | Abort operation... | `features/git_conflicts.rs` |
 | - | `git.continue` | Continue operation | `features/git_conflicts.rs` |
 | - | `git.merge-abort` | Abort merge | `features/git_merge.rs` |
 | - | `git.merge-continue` | Continue (commit merge) | `features/git_merge.rs` |
 | - | `git.revert` | Revert... | `features/git_revert.rs` |
 | - | `git.skip` | Skip current commit... | `features/git_conflicts.rs` |
+| - | `mark.copy-names` | Copy selected names to clipboard | `features/builtin.rs` |
+| - | `mark.copy-paths` | Copy selected names with path to clipboard | `features/builtin.rs` |
 | - | `mark.invert` | Invert selection | `features/builtin.rs` |
 | - | `mark.select-all` | Select all | `features/builtin.rs` |
 | - | `mark.select-group` | Select group | `features/builtin.rs` |
 | - | `mark.unselect-all` | Unselect all | `features/builtin.rs` |
 | - | `mark.unselect-group` | Unselect group | `features/builtin.rs` |
-| - | `settings.appearance` | Appearance… | `features/settings_appearance.rs` |
+| - | `settings.appearance` | Appearance... | `features/settings_appearance.rs` |
+| - | `settings.archives` | Archive tools... | `features/archive.rs` |
+| - | `settings.options` | Options... | `features/options.rs` |
+| - | `sftp.connect` | Connect to server... | `features/sftp.rs` |
 
 ## Rules
 

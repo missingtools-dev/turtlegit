@@ -7,7 +7,7 @@
 //! shows the items built here and hands the chosen slot back to [`StarMenu::choose`].
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
@@ -16,6 +16,9 @@ use turtlegit_core::favorites::{self as fav, AddOutcome, Favorite};
 use turtlegit_core::menu::ContextMenuRegistry;
 use turtlegit_core::navigation::home_dir;
 
+use turtlegit_core::sftp::Target;
+
+use super::sftp::Server;
 use crate::app::AppHandle;
 use crate::menuview::{ItemKind, MenuItem};
 use crate::theme;
@@ -47,6 +50,10 @@ pub enum Choice {
     AddCurrent,
     Manage,
     Go(String),
+    /// The "Connect to server..." dialog.
+    Connect,
+    /// A saved or ssh-config server.
+    Server(Target, Option<PathBuf>),
 }
 
 /// The star menu that is open: which pane's star it belongs to and what its slots mean.
@@ -54,13 +61,21 @@ pub enum Choice {
 pub struct StarMenu {
     pub side: PaneSide,
     paths: Vec<String>,
+    servers: Vec<(Target, Option<PathBuf>)>,
 }
+
+/// Slot of the "Connect to server..." entry; the servers follow it.
+const SLOT_CONNECT: i32 = 1000;
 
 impl StarMenu {
     /// Items for the menu overlay. Slot (`MenuItem::index`) 0 = Add current dir,
     /// 1 = Manage favorites, 2+ = favourite number `slot - 2`. The separator and the favourites
     /// are only present when there is at least one favourite.
-    pub fn build(side: PaneSide, favorites: &[Favorite]) -> (Self, Vec<MenuItem>) {
+    pub fn build(
+        side: PaneSide,
+        favorites: &[Favorite],
+        servers: &[Server],
+    ) -> (Self, Vec<MenuItem>) {
         let entry = |label: &str, index: i32| MenuItem {
             label: label.to_owned(),
             shortcut: String::new(),
@@ -81,14 +96,44 @@ impl StarMenu {
                 items.push(entry(&f.menu_label(MENU_LABEL_MAX), 2 + i as i32));
             }
         }
+        let separator = || MenuItem {
+            label: String::new(),
+            shortcut: String::new(),
+            enabled: false,
+            kind: ItemKind::Separator,
+            index: -1,
+        };
+        items.push(separator());
+        items.push(entry("Connect to server...", SLOT_CONNECT));
+        for (i, s) in servers.iter().enumerate() {
+            let label = format!("sftp: {}", s.label);
+            items.push(entry(&label, SLOT_CONNECT + 1 + i as i32));
+        }
         let paths = favorites.iter().map(|f| f.path.clone()).collect();
-        (Self { side, paths }, items)
+        let servers = servers
+            .iter()
+            .map(|s| (s.target.clone(), s.path.clone()))
+            .collect();
+        (
+            Self {
+                side,
+                paths,
+                servers,
+            },
+            items,
+        )
     }
 
     pub fn choose(&self, slot: i32) -> Option<Choice> {
         match slot {
             0 => Some(Choice::AddCurrent),
             1 => Some(Choice::Manage),
+            SLOT_CONNECT => Some(Choice::Connect),
+            n if n > SLOT_CONNECT => self
+                .servers
+                .get((n - SLOT_CONNECT - 1) as usize)
+                .cloned()
+                .map(|(t, p)| Choice::Server(t, p)),
             n if n >= 2 => self.paths.get((n - 2) as usize).cloned().map(Choice::Go),
             _ => None,
         }
@@ -313,12 +358,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_menu_has_two_entries_and_no_separator() {
-        let (m, items) = StarMenu::build(PaneSide::Left, &[]);
-        assert_eq!(items.len(), 2);
-        assert!(items.iter().all(|i| i.kind == ItemKind::Entry));
+    fn empty_menu_has_the_fixed_entries() {
+        let (m, items) = StarMenu::build(PaneSide::Left, &[], &[]);
+        assert_eq!(items.len(), 4);
         assert_eq!(items[0].label, "Add current dir");
         assert_eq!(items[1].label, "Manage favorites");
+        assert_eq!(items[2].kind, ItemKind::Separator);
+        assert_eq!(items[3].label, "Connect to server...");
+        assert_eq!(m.choose(items[3].index), Some(Choice::Connect));
         assert_eq!(m.choose(0), Some(Choice::AddCurrent));
         assert_eq!(m.choose(1), Some(Choice::Manage));
         assert_eq!(m.choose(2), None);
@@ -327,8 +374,8 @@ mod tests {
     #[test]
     fn favourites_follow_a_separator_with_nickname_or_path() {
         let favs = [f("/a/b", "Bee"), f("/c", "")];
-        let (m, items) = StarMenu::build(PaneSide::Right, &favs);
-        assert_eq!(items.len(), 5);
+        let (m, items) = StarMenu::build(PaneSide::Right, &favs, &[]);
+        assert_eq!(items.len(), 7);
         assert_eq!(items[2].kind, ItemKind::Separator);
         assert_eq!(items[3].label, "Bee");
         assert_eq!(items[4].label, "/c");
@@ -338,9 +385,29 @@ mod tests {
     }
 
     #[test]
+    fn servers_follow_the_connect_entry() {
+        let srv = |label: &str, host: &str| Server {
+            label: label.into(),
+            target: Target::parse(host).unwrap(),
+            path: None,
+            from_config: false,
+        };
+        let (m, items) = StarMenu::build(
+            PaneSide::Left,
+            &[],
+            &[srv("NAS", "me@nas"), srv("web", "web")],
+        );
+        assert_eq!(items[4].label, "sftp: NAS");
+        match m.choose(items[5].index) {
+            Some(Choice::Server(t, None)) => assert_eq!(t.host, "web"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn long_paths_are_cut_in_the_middle() {
         let long = format!("/home/user/{}/end", "x".repeat(120));
-        let (_, items) = StarMenu::build(PaneSide::Left, &[f(&long, "")]);
+        let (_, items) = StarMenu::build(PaneSide::Left, &[f(&long, "")], &[]);
         let l = &items[3].label;
         assert_eq!(l.chars().count(), MENU_LABEL_MAX);
         assert!(l.contains("...") && l.starts_with("/home") && l.ends_with("/end"));

@@ -1,0 +1,174 @@
+// Connect to an SFTP server (features/sftp.rs): saved connections and the hosts of ~/.ssh/config
+// on the left, the fields of the selected entry (or a new one) below. Connect opens a new tab;
+// the login itself (keys, passwords, host key question) is done by OpenSSH.
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpTextField, DialogScope } from "fileop_parts.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct ConnRow {
+    label: string,
+    detail: string,
+    /// 0 = saved here, 1 = from ~/.ssh/config
+    kind: int,
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+}
+
+export component ConnectDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in property <[ConnRow]> rows;
+    in-out property <int> selected: -1;
+    in-out property <string> server-text;
+    in-out property <string> user-text;
+    in-out property <string> port-text;
+    in-out property <string> folder-text;
+    in-out property <string> name-text;
+    in property <string> error;
+    callback select(int);
+    callback connect-clicked();
+    callback save-clicked();
+    callback remove-clicked();
+    callback close-clicked();
+
+    title: "Connect to server";
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    preferred-width: 640px;
+    preferred-height: 520px;
+    min-width: 540px;
+    min-height: 460px;
+    always-on-top: true;
+
+    DialogScope {
+        cancel => { root.close-clicked(); }
+        confirm => { root.connect-clicked(); }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            Label { text: "Saved connections and hosts from ~/.ssh/config:"; }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 100px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                ListView {
+                    for r[i] in root.rows: Rectangle {
+                        height: Theme.row-height;
+                        background: i == root.selected ? Theme.cursor-bg
+                            : row-ta.has-hover ? Theme.surface-alt : transparent;
+                        row-ta := TouchArea {
+                            clicked => { root.select(i); }
+                            double-clicked => { root.select(i); root.connect-clicked(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 10px;
+                            Text {
+                                text: r.label;
+                                width: 200px;
+                                font-size: Theme.font-size;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: r.detail;
+                                horizontal-stretch: 1;
+                                font-size: Theme.font-size;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: r.kind == 1 ? "ssh config" : "";
+                                font-size: Theme.font-size-small;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Text {
+                    text: "No saved connections yet.";
+                    font-size: Theme.font-size;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Server:"; min-width: 80px; }
+                OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.server-text;
+                    invalid: root.error != "";
+                    placeholder-text: "host name, address or ssh config alias";
+                    accepted(t) => { root.connect-clicked(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "User:"; min-width: 80px; }
+                OpTextField {
+                    text <=> root.user-text;
+                    placeholder-text: "optional (ssh config or your login name)";
+                    accepted(t) => { root.connect-clicked(); }
+                }
+                Label { text: "Port:"; }
+                OpTextField {
+                    text <=> root.port-text;
+                    max-width: 80px;
+                    placeholder-text: "22";
+                    accepted(t) => { root.connect-clicked(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Folder:"; min-width: 80px; }
+                OpTextField {
+                    text <=> root.folder-text;
+                    placeholder-text: "optional, e.g. /var/www (home folder when empty)";
+                    accepted(t) => { root.connect-clicked(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Save as:"; min-width: 80px; }
+                OpTextField {
+                    text <=> root.name-text;
+                    placeholder-text: "optional name for the list";
+                    accepted(t) => { root.save-clicked(); }
+                }
+            }
+            Text {
+                text: root.error != "" ? root.error : "Passwords are never stored: OpenSSH asks for them when needed.";
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                OpButton { text: "Save"; clicked => { root.save-clicked(); } }
+                OpButton {
+                    text: "Remove";
+                    enabled: root.selected >= 0 && root.rows[root.selected].kind == 0;
+                    clicked => { root.remove-clicked(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                OpButton { text: "Close"; clicked => { root.close-clicked(); } }
+                OpButton { text: "Connect"; primary: true; clicked => { root.connect-clicked(); } }
+            }
+        }
+    }
+}

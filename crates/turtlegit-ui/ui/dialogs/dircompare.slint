@@ -1,0 +1,312 @@
+// "Compare directories" dialog (src/features/dircompare.rs): lists the differences between two
+// folders and synchronises them in the chosen direction. Untick a row to leave it out.
+//
+// Keys: Enter in a field compares; in the list Up/Down/PageUp/PageDown/Home/End move, Space ticks
+// or unticks the row, Enter or a double click shows both folders in the panes.
+import { ContextMenuOverlay, MenuItemData } from "../widgets/ctxmenu.slint";
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+import { ConfirmOverlay } from "git_confirm.slint";
+import { ListView, ComboBox } from "std-widgets.slint";
+
+export struct CmpRow {
+    name: string,
+    left: string,
+    right: string,
+    /// "left newer", "only right", ...
+    state: string,
+    /// What synchronising does: "→", "←", "✕ right", "" for nothing.
+    action: string,
+    include: bool,
+    /// 0 left side only/newer (accent), 1 right side only/newer, 2 neutral/different.
+    kind: int,
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    width: 64px;
+}
+
+export component CompareDirsDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <string> left-path;
+    in-out property <string> right-path;
+    in-out property <bool> recursive: true;
+    in-out property <bool> by-content: false;
+    in-out property <bool> hidden: true;
+    in-out property <int> mode-index: 0;
+    in property <[string]> mode-names;
+    in property <[CmpRow]> rows;
+    in-out property <int> cursor: -1;
+    in property <string> status;
+    in property <string> error;
+    in property <bool> busy: false;
+    in property <bool> can-sync: false;
+    in property <bool> confirm-visible: false;
+    in property <string> confirm-text;
+    callback compare();
+    callback stop();
+    callback mode-changed();
+    in property <bool> menu-visible: false;
+    in property <[MenuItemData]> menu-items;
+    in property <[MenuItemData]> menu-sub-items;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    callback row-context(int, length, length);
+    callback menu-activated(int);
+    callback menu-submenu(int);
+    callback menu-dismissed();
+    callback toggle(int);
+    callback show-in-panes(int);
+    callback sync-clicked();
+    callback sync-accepted();
+    callback sync-cancelled();
+    callback done-comparing();
+    callback done-syncing();
+    callback cancelled();
+    property <int> page-size: 10;
+    property <length> row-h: Theme.row-height;
+
+    title: "Compare directories";
+    background: Theme.bg;
+    preferred-width: 980px;
+    preferred-height: 660px;
+    min-width: 760px;
+    min-height: 480px;
+    always-on-top: true;
+
+    function goto(i: int) {
+        root.cursor = max(0, min(root.rows.length - 1, i));
+        if root.cursor * root.row-h < -list.content-y {
+            list.content-y = -(root.cursor * root.row-h);
+        } else if (root.cursor + 1) * root.row-h > -list.content-y + list.visible-height {
+            list.content-y = -((root.cursor + 1) * root.row-h - list.visible-height);
+        }
+    }
+    public function focus-list() {
+        list-fs.focus();
+    }
+
+    fs := DialogScope {
+        cancel => { if root.confirm-visible { root.sync-cancelled(); } else { root.cancelled(); } }
+        confirm => { if !root.confirm-visible { root.compare(); } }
+        confirm-enabled: !root.busy && !root.confirm-visible;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Left:"; }
+                OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.left-path;
+                    invalid: root.error.starts-with("Left");
+                    accepted(t) => { root.compare(); }
+                    horizontal-stretch: 1;
+                }
+                Label { text: "Right:"; }
+                OpTextField {
+                    text <=> root.right-path;
+                    invalid: root.error.starts-with("Right");
+                    accepted(t) => { root.compare(); }
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: end;
+                OpCheckBox { text: "Subfolders"; checked <=> root.recursive; }
+                OpCheckBox { text: "Compare file contents (slower)"; checked <=> root.by-content; }
+                OpCheckBox { text: "Hidden files"; checked <=> root.hidden; }
+                if !root.busy: OpButton {
+                    text: "Compare";
+                    primary: true;
+                    clicked => { root.compare(); }
+                }
+                if root.busy: OpButton {
+                    text: "Stop";
+                    clicked => { root.stop(); }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: Theme.surface;
+                border-width: list-fs.has-focus ? 2px : 1px;
+                border-color: list-fs.has-focus ? Theme.accent : Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                VerticalLayout {
+                    Rectangle {
+                        height: root.row-h;
+                        background: Theme.header-bg;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 10px;
+                            Rectangle { width: 18px; }
+                            Text { horizontal-stretch: 2; min-width: 60px; text: "Name"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                            Text { width: 150px; text: "Left"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                            Text { width: 90px; text: "Difference"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                            Text { width: 56px; text: "Sync"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                            Text { width: 150px; text: "Right"; font-weight: 700; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                        }
+                    }
+                    list := ListView {
+                        vertical-stretch: 1;
+                        for r[i] in root.rows: Rectangle {
+                            height: root.row-h;
+                            width: list.visible-width;
+                            background: i == root.cursor ? Theme.cursor-bg
+                                : ta.has-hover ? Theme.surface-alt : transparent;
+                            ta := TouchArea {
+                                pointer-event(e) => {
+                                if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                                    root.cursor = i;
+                                    list-fs.focus();
+                                    root.row-context(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                                }
+                            }
+                                clicked => { root.cursor = i; list-fs.focus(); }
+                                double-clicked => { root.cursor = i; root.show-in-panes(i); }
+                            }
+                            HorizontalLayout {
+                                padding-left: Theme.pad;
+                                padding-right: Theme.pad;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 18px;
+                                    Rectangle {
+                                        width: 14px;
+                                        height: 14px;
+                                        border-width: 1px;
+                                        border-radius: 2px;
+                                        border-color: Theme.border;
+                                        background: r.include ? Theme.accent : Theme.surface;
+                                        Text {
+                                            text: r.include ? "\u{2713}" : "";
+                                            color: Theme.on-accent;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    TouchArea { clicked => { root.cursor = i; root.toggle(i); } }
+                                }
+                                Text {
+                                    horizontal-stretch: 2;
+                                    min-width: 60px;
+                                    text: r.name;
+                                    font-size: Theme.font-size;
+                                    color: r.include ? Theme.text : Theme.text-muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text { width: 150px; text: r.left; font-size: Theme.font-size-small; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                                Text {
+                                    width: 90px;
+                                    text: r.state;
+                                    font-size: Theme.font-size-small;
+                                    color: r.kind == 0 ? Theme.accent : r.kind == 1 ? Theme.marked-text : Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    width: 56px;
+                                    text: r.include ? r.action : "";
+                                    font-size: Theme.font-size;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Text { width: 150px; text: r.right; font-size: Theme.font-size-small; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Text {
+                    y: 40px;
+                    text: root.busy ? "Comparing..." : "Press Compare (Enter). Only the differences are listed.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-size;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    x: Theme.pad;
+                    width: parent.width - 2 * Theme.pad;
+                }
+                list-fs := FocusScope {
+                    width: 0;
+                    height: 0;
+                    key-pressed(e) => {
+                        if e.text == Key.UpArrow { root.goto(root.cursor < 0 ? 0 : root.cursor - 1); return accept; }
+                        if e.text == Key.DownArrow { root.goto(root.cursor < 0 ? 0 : root.cursor + 1); return accept; }
+                        if e.text == Key.PageUp { root.goto(root.cursor - root.page-size); return accept; }
+                        if e.text == Key.PageDown { root.goto(root.cursor + root.page-size); return accept; }
+                        if e.text == Key.Home { root.goto(0); return accept; }
+                        if e.text == Key.End { root.goto(root.rows.length - 1); return accept; }
+                        if e.text == " " { if root.cursor >= 0 { root.toggle(root.cursor); } return accept; }
+                        if e.text == Key.Return {
+                            if root.cursor >= 0 { root.show-in-panes(root.cursor); } else { root.compare(); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+
+            Text {
+                text: root.error != "" ? root.error : root.status;
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Synchronise:"; font-size: Theme.font-size; color: Theme.text; vertical-alignment: center; }
+                ComboBox {
+                    model: root.mode-names;
+                    current-index <=> root.mode-index;
+                    selected => { root.mode-changed(); }
+                }
+                OpButton {
+                    text: "Synchronize...";
+                    enabled: root.can-sync && !root.busy;
+                    clicked => { root.sync-clicked(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                OpButton { text: "Close"; clicked => { root.cancelled(); } }
+            }
+        }
+    }
+
+    if root.confirm-visible: ConfirmOverlay {
+        width: root.width;
+        height: root.height;
+        title: "Synchronize";
+        text: root.confirm-text;
+        ok-label: "Synchronize";
+        danger: false;
+        ok-primary: true;
+        accepted => { root.sync-accepted(); }
+        cancelled => { root.sync-cancelled(); }
+    }
+
+    if root.menu-visible: ContextMenuOverlay {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        items: root.menu-items;
+        sub-items: root.menu-sub-items;
+        anchor-x: root.menu-x;
+        anchor-y: root.menu-y;
+        activated(i) => { root.menu-activated(i); }
+        submenu-opened(i) => { root.menu-submenu(i); }
+        dismissed => { root.menu-dismissed(); }
+    }
+}

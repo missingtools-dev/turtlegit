@@ -422,6 +422,11 @@ pub fn start_transfer(
     side: PaneSide,
     keep_attrs: bool,
 ) {
+    // A copy or move that starts or ends in an SFTP tab runs over the connection.
+    if app.sftp.involves_remote(side) {
+        start_transfer_sftp(app, kind, sources, dest, new_name, side, keep_attrs);
+        return;
+    }
     // A copy or move that starts or ends in an administrator tab runs in the helper.
     if let Some(session) = app.admin.transfer_session(side) {
         start_transfer_admin(
@@ -503,6 +508,89 @@ fn start_transfer_admin(
                 )
                 .map(op_summary)
                 .map_err(fileop_from_admin)
+        }),
+    );
+}
+
+/// Copy / move between the panes where one of them shows an SFTP server (or both do): same
+/// status window (with the speed), pause / resume / cancel and "already exists" window.
+fn start_transfer_sftp(
+    app: &AppHandle,
+    kind: OpKind,
+    sources: Vec<PathBuf>,
+    dest: PathBuf,
+    new_name: Option<std::ffi::OsString>,
+    side: PaneSide,
+    keep_attrs: bool,
+) {
+    let (src, dst) = (app.sftp.ep(side), app.sftp.ep(side.other()));
+    let is_move = kind == OpKind::Move;
+    launch(
+        app,
+        kind,
+        side,
+        Vec::new(),
+        None,
+        Box::new(move |ctx, shared| {
+            let resolver = |info: &opsupport::ConflictInfo| {
+                shared.broker.ask_info(info.clone(), &|| ctx.is_cancelled())
+            };
+            turtlegit_core::sftp::ops::transfer(
+                &src,
+                &dst,
+                &sources,
+                &dest,
+                new_name.as_deref(),
+                is_move,
+                keep_attrs,
+                &resolver,
+                &|| ctx.is_cancelled(),
+                &shared.monitor,
+            )
+        }),
+    );
+}
+
+/// Permanent delete on an SFTP server.
+fn start_delete_sftp(app: &AppHandle, paths: Vec<PathBuf>, side: PaneSide) {
+    let ep = app.sftp.ep(side);
+    let for_job = paths.clone();
+    launch(
+        app,
+        OpKind::DeletePermanent,
+        side,
+        paths,
+        None,
+        Box::new(move |ctx, shared| {
+            let total: u64 = for_job.iter().map(|p| ep.count(p).0).sum();
+            let mut done = 0u64;
+            let mut summary = OpSummary::default();
+            for p in &for_job {
+                if ctx.is_cancelled() {
+                    return Err(FileOpError::Cancelled);
+                }
+                let r = ep.remove_tree(p, &mut |gone| {
+                    if ctx.is_cancelled() {
+                        return Err(FileOpError::Cancelled);
+                    }
+                    done += 1;
+                    shared.set_progress(Progress {
+                        done,
+                        total: Some(total),
+                        message: gone
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    });
+                    Ok(())
+                });
+                match r {
+                    Ok(()) => summary.done += 1,
+                    Err(FileOpError::Cancelled) => return Err(FileOpError::Cancelled),
+                    Err(e) => summary.failed.push((p.clone(), e.to_string())),
+                }
+            }
+            Ok(summary)
         }),
     );
 }
@@ -594,6 +682,11 @@ pub fn start_paste(
 }
 
 pub fn start_delete(app: &AppHandle, mode: DeleteMode, paths: Vec<PathBuf>, side: PaneSide) {
+    // A server has no trash: always permanent.
+    if app.sftp.is_remote(side) {
+        start_delete_sftp(app, paths, side);
+        return;
+    }
     // An administrator tab always deletes permanently, through the helper.
     if let Some(session) = app.admin.session(side) {
         start_delete_admin(app, session, paths, side);

@@ -107,6 +107,11 @@ pub fn open_transfer_with(
     let (app, cwd, side) = (app.clone(), ctx.cwd.clone(), ctx.active_pane);
     // a transfer that starts or ends in an administrator tab checks the destination with the helper
     let session = app.admin.transfer_session(side);
+    // the destination is checked where it is: on the server when the other pane shows one
+    let dest_ep = app
+        .sftp
+        .involves_remote(side)
+        .then(|| app.sftp.ep(side.other()));
     dlg.on_accepted({
         let weak = weak.clone();
         move |text| match resolve_transfer_target_with(
@@ -114,9 +119,10 @@ pub fn open_transfer_with(
             &cwd,
             home_dir().as_deref(),
             sources.len(),
-            &|p: &Path| match &session {
-                Some(s) => probe_via(s, p),
-                None => local_probe(p),
+            &|p: &Path| match (&dest_ep, &session) {
+                (Some(ep), _) => ep.probe(p),
+                (None, Some(s)) => probe_via(s, p),
+                (None, None) => local_probe(p),
             },
         ) {
             Ok(target) => {
@@ -215,7 +221,19 @@ pub fn open_delete(app: &AppHandle, ctx: &ActionContext, permanent: bool) -> Act
     let paths = ctx.targets();
     let dlg = crate::theme::themed(DeleteDialog::new()).map_err(failed)?;
     dlg.set_names(names_preview(&file_names(&paths), 8).into());
-    if app.admin.is_admin(ctx.active_pane) {
+    if app.sftp.is_remote(ctx.active_pane) {
+        dlg.set_caption("Delete on the server".into());
+        dlg.set_heading(
+            format!(
+                "Delete {} permanently from the server? There is no trash and no undo.",
+                describe_targets(&paths)
+            )
+            .into(),
+        );
+        dlg.set_show_checkbox(false);
+        dlg.set_permanent(true);
+        dlg.set_ok_label("Delete".into());
+    } else if app.admin.is_admin(ctx.active_pane) {
         // no trash as administrator: always permanent, and the text says so
         dlg.set_caption(DELETE_ADMIN_CAPTION.into());
         dlg.set_heading(delete_admin_heading(&describe_targets(&paths)).into());
@@ -318,9 +336,13 @@ pub fn open_new(app: &AppHandle, ctx: &ActionContext, kind: NewKind) -> ActionRe
     let weak = dlg.as_weak();
     let (app, cwd, side) = (app.clone(), ctx.cwd.clone(), ctx.active_pane);
     let session = app.admin.session(side);
+    let remote = app.sftp.is_remote(side).then(|| app.sftp.ep(side));
     dlg.on_accepted({
         let weak = weak.clone();
-        move |text| match create_any(session.as_deref(), &cwd, &text, kind) {
+        move |text| match match &remote {
+            Some(ep) => create_remote(ep, &cwd, &text, kind),
+            None => create_any(session.as_deref(), &cwd, &text, kind),
+        } {
             Ok(path) => {
                 close_modal(&weak, id);
                 let what = if kind == NewKind::Folder {
@@ -400,6 +422,24 @@ fn create_any(
         }
     }
     .map_err(|e| describe_admin_error(&e))
+}
+
+/// New folder / file on an SFTP server.
+fn create_remote(
+    ep: &turtlegit_core::sftp::ops::Ep,
+    cwd: &Path,
+    text: &str,
+    kind: NewKind,
+) -> Result<PathBuf, String> {
+    match kind {
+        NewKind::Folder => ep.mkdir_nested(cwd, text),
+        NewKind::File => {
+            let name = text.trim();
+            fileops::validate_name(name)
+                .and_then(|()| ep.create_file(&cwd.join(name)).map(|()| cwd.join(name)))
+        }
+    }
+    .map_err(|e| e.to_string())
 }
 
 fn name_of(p: &Path) -> String {

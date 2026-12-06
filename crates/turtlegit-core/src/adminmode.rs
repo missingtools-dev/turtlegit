@@ -41,6 +41,8 @@ pub enum ListSource {
     Local,
     /// Read through the privileged helper of this tab.
     Admin(Arc<AdminSession>),
+    /// Read from an SFTP server (see [`crate::sftp`]).
+    Remote(Arc<crate::sftp::Session>),
 }
 
 impl ListSource {
@@ -51,13 +53,25 @@ impl ListSource {
     pub fn session(&self) -> Option<&Arc<AdminSession>> {
         match self {
             ListSource::Admin(s) => Some(s),
-            ListSource::Local => None,
+            ListSource::Local | ListSource::Remote(_) => None,
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self, ListSource::Remote(_))
+    }
+
+    pub fn remote(&self) -> Option<&Arc<crate::sftp::Session>> {
+        match self {
+            ListSource::Remote(s) => Some(s),
+            _ => None,
         }
     }
 
     /// True for an administrator tab whose helper is gone.
     pub fn is_ended(&self) -> bool {
         self.session().is_some_and(|s| !s.is_alive())
+            || self.remote().is_some_and(|s| !s.client.is_alive())
     }
 
     /// The single listing path of the panes: sorted, filtered entries of `dir`. For an
@@ -65,6 +79,11 @@ impl ListSource {
     pub fn list(&self, dir: &Path, opts: &ListOptions) -> Result<Vec<FsEntry>, FsError> {
         match self {
             ListSource::Local => fsmodel::list_dir(dir, opts),
+            ListSource::Remote(s) => {
+                let entries = crate::sftp::list::fs_entries(&s.client, dir)
+                    .map_err(|e| crate::sftp::list::fs_error(dir, &e))?;
+                Ok(prepare_entries(entries, opts))
+            }
             ListSource::Admin(s) => {
                 let entries = s
                     .list_fs_entries(dir)
@@ -194,6 +213,9 @@ pub fn session_options() -> SessionOptions {
 pub fn banner_state(source: &ListSource) -> i32 {
     match source {
         ListSource::Local => 0,
+        // 4 = connected SFTP tab, 5 = its connection is gone
+        ListSource::Remote(_) if source.is_ended() => 5,
+        ListSource::Remote(_) => 4,
         s if s.is_ended() => 2,
         _ => 1,
     }

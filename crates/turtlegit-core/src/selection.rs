@@ -207,6 +207,18 @@ impl Selection {
         }
     }
 
+    /// Unmark `from..=to` (either order, clamped); other marks stay.
+    pub fn unmark_range(&mut self, from: usize, to: usize) {
+        if self.keys.is_empty() {
+            return;
+        }
+        let last = self.keys.len() - 1;
+        let (a, b) = (from.min(to).min(last), from.max(to).min(last));
+        for i in a..=b {
+            self.marked.remove(&self.keys[i]);
+        }
+    }
+
     /// Mouse click on row `i`.
     /// plain: cursor only; ctrl: cursor + toggle mark; shift: range from the
     /// anchor (ctrl+shift adds to the existing marks).
@@ -297,6 +309,20 @@ pub fn glob_match(pat: &[char], text: &[char]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unmarking_a_range_leaves_the_other_marks() {
+        let mut s = sel(&["a", "b", "c", "d", "e"]);
+        s.select_range(0, 4, false);
+        s.unmark_range(3, 1);
+        assert_eq!(s.marked_keys(), ["a", "e"]);
+        s.unmark_range(0, 99);
+        assert_eq!(s.marked_count(), 0);
+        // marking more keeps what was marked
+        s.select_range(1, 1, true);
+        s.select_range(3, 4, true);
+        assert_eq!(s.marked_keys(), ["b", "d", "e"]);
+    }
+
     use super::*;
 
     const CTRL: ClickMods = ClickMods {

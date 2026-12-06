@@ -80,6 +80,7 @@ export component Pane inherits Rectangle {
     callback path-submitted(string) -> bool;
     /// Right click: (row or -1 on the empty area, x, y) in window coordinates.
     callback context-requested(int, length, length);
+    callback rows-marked(int, int, bool);
     /// Inline rename editor result.
     callback edit-accepted(int, string);
     callback edit-cancelled(int);
@@ -164,15 +165,14 @@ export component Pane inherits Rectangle {
                 border-color: Theme.border;
                 background: star-touch.pressed ? Theme.cursor-bg
                     : star-touch.has-hover ? Theme.surface-alt : Theme.header-bg;
-                Path {
-                    width: 14px;
-                    height: 14px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    viewbox-width: 16;
-                    viewbox-height: 16;
-                    fill: Theme.accent;
-                    commands: "M 8 0.8 L 10.2 5.6 L 15.4 6.2 L 11.5 9.7 L 12.6 14.9 L 8 12.3 L 3.4 14.9 L 4.5 9.7 L 0.6 6.2 L 5.8 5.6 Z";
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "☆";
+                    font-size: 15px;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
                 star-touch := TouchArea {
                     mouse-cursor: MouseCursor.pointer;
@@ -317,10 +317,10 @@ export component Pane inherits Rectangle {
             spacing: 2px;
         Rectangle {
             horizontal-stretch: 1;
-            background: root.info.banner-kind > 0 ? Theme.admin-tint : Theme.surface;
+            background: root.info.banner-kind == 4 ? Theme.remote-tint : root.info.banner-kind > 0 ? Theme.admin-tint : Theme.surface;
             border-width: root.info.banner-kind > 0 ? 2px : 1px;
             border-color: path-input.has-focus ? Theme.accent
-                : root.info.banner-kind > 0 ? Theme.admin-bg : Theme.border;
+                : root.info.banner-kind == 4 ? Theme.remote-bg : root.info.banner-kind > 0 ? Theme.admin-bg : Theme.border;
             border-radius: Theme.radius;
             FocusScope {
                 key-pressed(e) => {
@@ -420,8 +420,9 @@ export component Pane inherits Rectangle {
         // always shown for such a tab)
         if root.info.banner != "": Rectangle {
             height: 20px;
-            background: root.info.banner-kind == 2 ? Theme.admin-bg-ended
-                : root.info.banner-kind == 3 ? Theme.admin-bg-wait : Theme.admin-bg;
+            background: root.info.banner-kind == 2 || root.info.banner-kind == 5 ? Theme.admin-bg-ended
+                : root.info.banner-kind == 3 ? Theme.admin-bg-wait
+                : root.info.banner-kind == 4 ? Theme.remote-bg : Theme.admin-bg;
             border-radius: Theme.radius;
             Text {
                 x: Theme.pad;
@@ -462,6 +463,7 @@ export component Pane inherits Rectangle {
             context-requested(r, x, y) => {
                 root.context-requested(r, table.absolute-position.x + x, table.absolute-position.y + y);
             }
+            rows-marked(a, b, u) => { root.rows-marked(a, b, u); }
             edit-accepted(r, t) => { root.edit-accepted(r, t); }
             edit-cancelled(r) => { root.edit-cancelled(r); }
             key-intent(k, c, s) => { root.key-intent(k, c, s); }

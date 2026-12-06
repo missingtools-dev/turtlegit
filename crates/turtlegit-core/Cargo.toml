@@ -13,13 +13,18 @@ crc32fast = "1.5.0"
 directories = "6.0.0"
 x11rb = "0.13.1"
 md-5 = "0.10.6"
+flate2 = "1.1"
+regex = "1.13"
 rustix = { version = "1.1", features = ["fs", "process"] }
 sha1 = "0.10.6"
 sha2 = "0.10.9"
 similar = { version = "2.7.0", features = ["unicode"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 serde = { version = "1.0.229", features = ["derive"] }
+tar = { version = "0.4.46", default-features = false }
 thiserror = "2.0.21"
 toml = "1.2.0"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

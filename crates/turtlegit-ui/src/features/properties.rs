@@ -30,6 +30,7 @@ use turtlegit_core::props::{
     dir_size, format_size_long, format_time_utc, mode_to_bits, mode_to_octal, parse_octal,
     path_info, plan_apply, set_bit, ApplyPlan, DirTotals, BIT_COUNT,
 };
+use turtlegit_core::sftp::{ops::Ep, Session};
 use turtlegit_core::tasks::{Progress, TaskHandle, TaskOutcome};
 
 use crate::app::AppHandle;
@@ -44,7 +45,12 @@ pub fn register(app: &AppHandle, actions: &mut ActionRegistry, _menus: &mut Cont
         if targets.is_empty() {
             return Err(ActionError::Failed("Nothing selected".into()));
         }
-        show_properties(&app, targets, app.admin.session(ctx.active_pane));
+        show_properties(
+            &app,
+            targets,
+            app.admin.session(ctx.active_pane),
+            app.sftp.session(ctx.active_pane),
+        );
         Ok(())
     })
     .with_shortcut(KeyBinding::alt(Key::Enter))
@@ -54,13 +60,18 @@ pub fn register(app: &AppHandle, actions: &mut ActionRegistry, _menus: &mut Cont
     }
 }
 
-fn show_properties(app: &AppHandle, targets: Vec<PathBuf>, session: Option<Arc<AdminSession>>) {
+fn show_properties(
+    app: &AppHandle,
+    targets: Vec<PathBuf>,
+    session: Option<Arc<AdminSession>>,
+    remote: Option<Arc<Session>>,
+) {
     // An administrator tab always uses the built-in dialog: the desktop's own window would
     // read and change things as the normal user.
     // The built-in dialog is the default; the desktop's own one is opt-in (Settings > Integration).
     let system = app.settings.lock().is_ok_and(|s| s.system_properties);
-    if session.is_some() || targets.len() != 1 || !system {
-        open_fallback(app, targets, session);
+    if session.is_some() || remote.is_some() || targets.len() != 1 || !system {
+        open_fallback(app, targets, session, remote);
         return;
     }
     let path = targets[0].clone();
@@ -77,7 +88,7 @@ fn show_properties(app: &AppHandle, targets: Vec<PathBuf>, session: Option<Arc<A
                 let a3 = a1.clone();
                 let _ = a1
                     .window
-                    .upgrade_in_event_loop(move |_| open_fallback(&a3, vec![p2], None));
+                    .upgrade_in_event_loop(move |_| open_fallback(&a3, vec![p2], None, None));
             }
             TaskOutcome::Panicked(m) => a1.set_status(format!("Properties failed: {m}")),
         },
@@ -135,7 +146,16 @@ struct PermState {
     pending: Option<ApplyPlan>,
     /// Administrator tab: the helper and the machine's users and groups.
     admin: Option<AdminAccess>,
+    /// SFTP tab: the connection and the server's users and groups.
+    remote: Option<RemoteAccess>,
     is_symlink: bool,
+}
+
+#[derive(Clone)]
+struct RemoteAccess {
+    session: Arc<Session>,
+    users: Vec<Account>,
+    groups: Vec<Account>,
 }
 
 #[derive(Clone)]
@@ -159,8 +179,13 @@ fn with_current(mut list: Vec<String>, current: &str) -> Vec<String> {
     list
 }
 
-fn open_fallback(app: &AppHandle, paths: Vec<PathBuf>, session: Option<Arc<AdminSession>>) {
-    if let Err(e) = build_dialog(app, paths, session) {
+fn open_fallback(
+    app: &AppHandle,
+    paths: Vec<PathBuf>,
+    session: Option<Arc<AdminSession>>,
+    remote: Option<Arc<Session>>,
+) {
+    if let Err(e) = build_dialog(app, paths, session, remote) {
         app.set_status(format!("Cannot show properties: {e}"));
     }
 }
@@ -174,9 +199,38 @@ struct Facts {
     users: Vec<String>,
     groups: Vec<String>,
     admin: Option<AdminAccess>,
+    remote: Option<RemoteAccess>,
 }
 
-fn facts_of(path: &Path, session: &Option<Arc<AdminSession>>) -> Result<Facts, String> {
+fn remote_facts(path: &Path, s: &Arc<Session>) -> Result<Facts, String> {
+    let f = turtlegit_core::sftp::props::facts(&s.client, path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (users, groups) = turtlegit_core::sftp::props::accounts(&s.client);
+    let names = |l: &[Account]| l.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    Ok(Facts {
+        info: f.info,
+        mode: f.mode,
+        user: account_name(&users, f.uid),
+        group: account_name(&groups, f.gid),
+        users: names(&users),
+        groups: names(&groups),
+        admin: None,
+        remote: Some(RemoteAccess {
+            session: Arc::clone(s),
+            users,
+            groups,
+        }),
+    })
+}
+
+fn facts_of(
+    path: &Path,
+    session: &Option<Arc<AdminSession>>,
+    remote: &Option<Arc<Session>>,
+) -> Result<Facts, String> {
+    if let Some(r) = remote {
+        return remote_facts(path, r);
+    }
     let Some(s) = session else {
         let info = path_info(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let own = ownership(path).map_err(|e| e.to_string())?;
@@ -191,6 +245,7 @@ fn facts_of(path: &Path, session: &Option<Arc<AdminSession>>) -> Result<Facts, S
             users,
             groups,
             admin: None,
+            remote: None,
         });
     };
     let e = s
@@ -212,6 +267,7 @@ fn facts_of(path: &Path, session: &Option<Arc<AdminSession>>) -> Result<Facts, S
             users,
             groups,
         }),
+        remote: None,
     })
 }
 
@@ -219,6 +275,7 @@ fn build_dialog(
     app: &AppHandle,
     paths: Vec<PathBuf>,
     session: Option<Arc<AdminSession>>,
+    remote: Option<Arc<Session>>,
 ) -> Result<(), String> {
     let dlg = crate::theme::themed(PropertiesDialog::new()).map_err(|e| e.to_string())?;
     let size_task: Rc<RefCell<Option<TaskHandle>>> = Rc::default();
@@ -233,7 +290,8 @@ fn build_dialog(
             users,
             groups,
             admin,
-        } = facts_of(path, &session)?;
+            remote: remote_access,
+        } = facts_of(path, &session, &remote)?;
         dlg.set_name(info.name.clone().into());
         dlg.set_full_path(info.full_path.clone().into());
         dlg.set_kind(info.kind.into());
@@ -268,6 +326,7 @@ fn build_dialog(
             pending: None,
             is_symlink: info.is_symlink,
             admin: admin.clone(),
+            remote: remote_access,
         }));
         wire_permissions(app, &dlg, &state, &bits);
         if info.is_dir && !info.is_symlink {
@@ -278,10 +337,22 @@ fn build_dialog(
                 vec![path.clone()],
                 0,
                 session.clone(),
+                remote.clone(),
             );
         }
     } else {
+        let rep_ep = remote
+            .as_ref()
+            .map(|r| Ep::Remote(Arc::new(r.client.clone())));
         let (files, dirs) = match &session {
+            _ if rep_ep.is_some() => {
+                let ep = rep_ep.as_ref().unwrap();
+                let d = paths
+                    .iter()
+                    .filter(|p| matches!(ep.lstat(p), Ok(Some(m)) if m.is_dir && !m.is_symlink))
+                    .count();
+                (paths.len() - d, d)
+            }
             Some(s) => {
                 let d = paths
                     .iter()
@@ -305,6 +376,15 @@ fn build_dialog(
                 .into(),
         );
         let loose: u64 = match &session {
+            _ if rep_ep.is_some() => {
+                let ep = rep_ep.as_ref().unwrap();
+                paths
+                    .iter()
+                    .filter_map(|p| ep.lstat(p).ok().flatten())
+                    .filter(|m| !m.is_dir)
+                    .map(|m| m.size)
+                    .sum()
+            }
             Some(s) => paths
                 .iter()
                 .filter_map(|p| s.stat(p).ok())
@@ -322,6 +402,9 @@ fn build_dialog(
         let dir_paths: Vec<PathBuf> = paths
             .iter()
             .filter(|p| match &session {
+                _ if rep_ep.is_some() => {
+                    matches!(rep_ep.as_ref().unwrap().lstat(p), Ok(Some(m)) if m.is_dir && !m.is_symlink)
+                }
                 Some(s) => s
                     .stat(p)
                     .is_ok_and(|e| turtlegit_core::adminmode::is_dir_entry(&e)),
@@ -330,7 +413,15 @@ fn build_dialog(
             .cloned()
             .collect();
         if !dir_paths.is_empty() {
-            start_size_walk(app, &dlg, &size_task, dir_paths, loose, session.clone());
+            start_size_walk(
+                app,
+                &dlg,
+                &size_task,
+                dir_paths,
+                loose,
+                session.clone(),
+                remote.clone(),
+            );
         }
     }
 
@@ -365,6 +456,7 @@ fn start_size_walk(
     dirs: Vec<PathBuf>,
     base_bytes: u64,
     session: Option<Arc<AdminSession>>,
+    remote: Option<Arc<Session>>,
 ) {
     dlg.set_size_busy(true);
     let (w_progress, w_done) = (dlg.as_weak(), dlg.as_weak());
@@ -378,6 +470,11 @@ fn start_size_walk(
             for d in &dirs {
                 let before = total;
                 let t = match &session {
+                    _ if remote.is_some() => {
+                        let ep = Ep::Remote(Arc::new(remote.as_ref().unwrap().client.clone()));
+                        let (files, dirs, bytes) = ep.totals(d, &|| ctx.is_cancelled());
+                        DirTotals { bytes, files, dirs }
+                    }
                     // the helper walks as root and answers once (no running totals)
                     Some(s) => s.dir_size(d, &|| ctx.is_cancelled()).unwrap_or_default(),
                     None => dir_size(d, &|| ctx.is_cancelled(), &mut |p| {
@@ -465,7 +562,7 @@ fn wire_permissions(
         let (weak, state, app) = (dlg.as_weak(), Rc::clone(state), app.clone());
         move || {
             let Some(d) = weak.upgrade() else { return };
-            let (path, plan, recursive, admin) = {
+            let (path, plan, recursive, admin, remote) = {
                 let s = state.borrow();
                 let recursive = s.is_dir && d.get_recursive();
                 let plan = plan_apply(
@@ -477,12 +574,19 @@ fn wire_permissions(
                     &d.get_group(),
                     recursive,
                 );
-                (s.path.clone(), plan, recursive, s.admin.clone())
+                (
+                    s.path.clone(),
+                    plan,
+                    recursive,
+                    s.admin.clone(),
+                    s.remote.clone(),
+                )
             };
             d.set_error("".into());
             // `set_mode` skips symlinks on purpose (chmod would change the target), so
             // do not claim success for a mode change that cannot happen.
             let is_link = match &admin {
+                _ if remote.is_some() => state.borrow().is_symlink,
                 Some(_) => state.borrow().is_symlink,
                 None => std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()),
             };
@@ -509,6 +613,17 @@ fn wire_permissions(
             app.runner.spawn(
                 "properties-apply",
                 move |_| match &admin {
+                    _ if remote.is_some() => {
+                        let r = remote.as_ref().unwrap();
+                        turtlegit_core::sftp::props::apply_plan(
+                            &r.session.client,
+                            &path2,
+                            &plan2,
+                            recursive,
+                            &r.users,
+                            &r.groups,
+                        )
+                    }
                     Some(a) => {
                         apply_plan_via(&a.session, &path2, &plan2, recursive, &a.users, &a.groups)
                     }

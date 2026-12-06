@@ -1,0 +1,276 @@
+// "Search files" dialog (src/features/search.rs): find files and folders by name (glob or regular
+// expression) and by content. Results arrive while the search runs.
+//
+// Keys: Enter in a field starts the search (Enter again after a run: the list takes the focus);
+// in the result list Up/Down/PageUp/PageDown/Home/End move, Enter or a double click shows the
+// file in the pane; Esc stops a running search, then closes the dialog.
+import { ContextMenuOverlay, MenuItemData } from "../widgets/ctxmenu.slint";
+import { Theme } from "../widgets/theme.slint";
+import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct SearchRow {
+    /// Path relative to the searched folder.
+    name: string,
+    /// "12: matching line" for a content hit, else empty.
+    detail: string,
+    size: string,
+    path: string,
+}
+
+component Label inherits Text {
+    font-size: Theme.font-size;
+    color: Theme.text;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    width: 72px;
+}
+
+export component SearchDialog inherits Window {
+    icon: @image-url("../assets/icon.png");
+    in-out property <string> folder;
+    in-out property <string> name;
+    in-out property <bool> name-regex: false;
+    in-out property <string> content;
+    in-out property <bool> content-regex: false;
+    in-out property <bool> case-sensitive: false;
+    in-out property <bool> hidden: false;
+    in property <[SearchRow]> rows;
+    in-out property <int> cursor: -1;
+    in property <string> status;
+    in property <string> error;
+    in property <bool> busy: false;
+    callback search();
+    callback stop();
+    in property <bool> menu-visible: false;
+    in property <[MenuItemData]> menu-items;
+    in property <[MenuItemData]> menu-sub-items;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    callback row-context(int, length, length);
+    callback menu-activated(int);
+    callback menu-submenu(int);
+    callback menu-dismissed();
+    callback pick(int);
+    callback cancelled();
+    property <int> page-size: 10;
+    property <length> row-h: Theme.row-height;
+
+    title: "Search files";
+    background: Theme.bg;
+    preferred-width: 820px;
+    preferred-height: 600px;
+    min-width: 640px;
+    min-height: 460px;
+    always-on-top: true;
+
+    function goto(i: int) {
+        root.cursor = max(0, min(root.rows.length - 1, i));
+        if root.cursor * root.row-h < -list.content-y {
+            list.content-y = -(root.cursor * root.row-h);
+        } else if (root.cursor + 1) * root.row-h > -list.content-y + list.visible-height {
+            list.content-y = -((root.cursor + 1) * root.row-h - list.visible-height);
+        }
+    }
+    public function focus-list() {
+        list-fs.focus();
+    }
+    public function focus-first() {
+        name-field.focus-input();
+    }
+
+    fs := DialogScope {
+        cancel => { root.cancelled(); }
+        confirm => { root.search(); }
+        confirm-enabled: !root.busy;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Look in:"; }
+                OpTextField {
+                    text <=> root.folder;
+                    invalid: root.error != "" && root.error.starts-with("Folder");
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Name:"; }
+                name-field := OpTextField {
+                    init => { self.focus-all(); }
+                    text <=> root.name;
+                    placeholder-text: root.name-regex ? "regular expression" : "*.txt;*.md  or part of a name";
+                    invalid: root.error != "" && root.error.starts-with("Name");
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+                OpCheckBox {
+                    text: "Regular expression";
+                    checked <=> root.name-regex;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "Contains:"; }
+                OpTextField {
+                    text <=> root.content;
+                    placeholder-text: "text inside the files (optional)";
+                    invalid: root.error != "" && root.error.starts-with("Content");
+                    accepted(t) => { root.search(); }
+                    horizontal-stretch: 1;
+                }
+                OpCheckBox {
+                    text: "Regular expression";
+                    checked <=> root.content-regex;
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: end;
+                OpCheckBox {
+                    text: "Case sensitive";
+                    checked <=> root.case-sensitive;
+                }
+                OpCheckBox {
+                    text: "Hidden files and folders";
+                    checked <=> root.hidden;
+                }
+                if !root.busy: OpButton {
+                    text: "Search";
+                    primary: true;
+                    clicked => { root.search(); }
+                }
+                if root.busy: OpButton {
+                    text: "Stop";
+                    clicked => { root.stop(); }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: Theme.surface;
+                border-width: list-fs.has-focus ? 2px : 1px;
+                border-color: list-fs.has-focus ? Theme.accent : Theme.border;
+                border-radius: Theme.radius;
+                clip: true;
+                list := ListView {
+                    for r[i] in root.rows: Rectangle {
+                        height: root.row-h;
+                        width: list.visible-width;
+                        background: i == root.cursor ? Theme.cursor-bg
+                            : ta.has-hover ? Theme.surface-alt : transparent;
+                        HorizontalLayout {
+                            padding-left: Theme.pad;
+                            padding-right: Theme.pad;
+                            spacing: 10px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 100px;
+                                text: r.name;
+                                font-size: Theme.font-size;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                visible: r.detail != "";
+                                min-width: 0px;
+                                text: r.detail;
+                                font-family: Theme.mono-font;
+                                font-size: Theme.font-size-small;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                width: 70px;
+                                text: r.size;
+                                horizontal-alignment: right;
+                                font-size: Theme.font-size-small;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ta := TouchArea {
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                                    root.cursor = i;
+                                    list-fs.focus();
+                                    root.row-context(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                                }
+                            }
+                            clicked => { root.cursor = i; list-fs.focus(); }
+                            double-clicked => { root.cursor = i; root.pick(i); }
+                        }
+                    }
+                }
+                if root.rows.length == 0: Text {
+                    text: root.busy ? "Searching..." : "Enter a name and/or text and press Search (Enter).";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-size;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    x: Theme.pad;
+                    width: parent.width - 2 * Theme.pad;
+                }
+                list-fs := FocusScope {
+                    width: 0;
+                    height: 0;
+                    key-pressed(e) => {
+                        if e.text == Key.UpArrow { root.goto(root.cursor < 0 ? 0 : root.cursor - 1); return accept; }
+                        if e.text == Key.DownArrow { root.goto(root.cursor < 0 ? 0 : root.cursor + 1); return accept; }
+                        if e.text == Key.PageUp { root.goto(root.cursor - root.page-size); return accept; }
+                        if e.text == Key.PageDown { root.goto(root.cursor + root.page-size); return accept; }
+                        if e.text == Key.Home { root.goto(0); return accept; }
+                        if e.text == Key.End { root.goto(root.rows.length - 1); return accept; }
+                        if e.text == Key.Return {
+                            if root.cursor >= 0 { root.pick(root.cursor); } else { root.search(); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+
+            Text {
+                text: root.error != "" ? root.error : root.status;
+                font-size: Theme.font-size-small;
+                color: root.error != "" ? Theme.marked-text : Theme.text-muted;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                OpButton { text: "Close"; clicked => { root.cancelled(); } }
+                OpButton {
+                    text: "Go to file";
+                    primary: true;
+                    enabled: root.cursor >= 0 && root.cursor < root.rows.length;
+                    clicked => { root.pick(root.cursor); }
+                }
+            }
+        }
+    }
+
+    if root.menu-visible: ContextMenuOverlay {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        items: root.menu-items;
+        sub-items: root.menu-sub-items;
+        anchor-x: root.menu-x;
+        anchor-y: root.menu-y;
+        activated(i) => { root.menu-activated(i); }
+        submenu-opened(i) => { root.menu-submenu(i); }
+        dismissed => { root.menu-dismissed(); }
+    }
+}

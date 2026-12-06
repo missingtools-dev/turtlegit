@@ -40,6 +40,18 @@ export global GitTheme {
     out property <color> merge-manual-badge-bg: Theme.dark ? #7a4a12 : #ffd9a0;
     out property <color> merge-manual-badge-fg: Theme.dark ? #ffe3b8 : #5c3500;
 
+    /// Branch colours of the revision graph (eight slots, repeated).
+    pure public function branch-color(i: int) -> color {
+        return i == 0 ? (Theme.dark ? #6cb0ff : #1c71d8)
+            : i == 1 ? (Theme.dark ? #5fd08f : #1a8a4f)
+            : i == 2 ? (Theme.dark ? #ff9d52 : #d45500)
+            : i == 3 ? (Theme.dark ? #c99cf0 : #8a3fa8)
+            : i == 4 ? (Theme.dark ? #4fd0d8 : #12868f)
+            : i == 5 ? (Theme.dark ? #ff7b72 : #c01c28)
+            : i == 6 ? (Theme.dark ? #e5c84f : #8f7400)
+            : (Theme.dark ? #f08cbf : #c2377d);
+    }
+
     // log ref badges; kind: 0 HEAD, 1 local branch, 2 remote branch, 3 tag, 4 other
     pure public function badge-bg(kind: int) -> color {
         return kind == 0 ? (Theme.dark ? #5a3a14 : #fde6c8)

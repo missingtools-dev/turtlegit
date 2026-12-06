@@ -29,6 +29,7 @@ Requires:       libwayland-egl
 Requires:       mesa-libGL
 Requires:       mesa-libEGL
 Recommends:     git
+Recommends:     openssh-clients
 Recommends:     xdg-utils
 Recommends:     glib2
 # administrator mode (pkexec + the installed polkit policy)
