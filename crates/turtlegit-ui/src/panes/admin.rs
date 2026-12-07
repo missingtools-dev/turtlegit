@@ -147,6 +147,10 @@ impl Ui {
             drop(i);
             return self.remote_banner(side).unwrap_or_default();
         }
+        if st.source.is_archive() {
+            drop(i);
+            return self.archive_banner(side).unwrap_or_default();
+        }
         match banner_state(&st.source) {
             1 => (MARKER_TEXT.to_owned(), 1),
             2 => (ENDED_TEXT.to_owned(), 2),
@@ -499,6 +503,7 @@ impl Ui {
             2 => self.admin_reload(side, true),
             4 => self.disconnect_remote(side),
             5 => self.reconnect_remote(side),
+            6 => self.leave_archive(side),
             3 => {
                 self.cancel_admin_jobs(side);
             }

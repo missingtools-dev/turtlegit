@@ -35,7 +35,7 @@ Architecture: amd64
 Maintainer: TurtleGIT contributors <noreply@example.invalid>
 Installed-Size: $SIZE
 Depends: libc6 (>= 2.34), libgcc-s1, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libgl1, libegl1, libxcursor1, libxi6, libxrender1, libwayland-client0, libwayland-egl1
-Recommends: git, openssh-client, xdg-utils, libglib2.0-bin, fonts-dejavu-core, polkitd | policykit-1, pkexec | policykit-1
+Recommends: git, openssh-client, xdg-utils, libglib2.0-bin, fonts-dejavu-core, polkitd | policykit-1, pkexec | policykit-1, libsecret-tools
 Description: Dual-pane file manager with TortoiseGit-style git tools
  TurtleGIT is a Total Commander style dual-pane file manager with git status
  overlays and a context menu of common git commands.

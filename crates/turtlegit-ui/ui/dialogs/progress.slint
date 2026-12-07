@@ -6,7 +6,7 @@ import { Theme } from "../widgets/theme.slint";
 import { OpButton, DialogScope } from "fileop_parts.slint";
 
 /// One progress bar with the percentage at its right.
-component PercentBar inherits HorizontalLayout {
+export component PercentBar inherits HorizontalLayout {
     in property <float> fraction;
     in property <string> percent;
     spacing: 8px;

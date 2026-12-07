@@ -25,7 +25,7 @@ The release profile (workspace `Cargo.toml`: opt-level s, LTO, strip, panic=abor
   the .rpm is built with `rpmbuild` (package `rpm` in the dev image, run `./dev.sh image` once) from `turtlegit.spec`,
   which only packages the release binary and the files staged by `install.sh`. rpmbuild finds the linked
   libraries itself; the `dlopen`ed ones are listed as `Requires:` in the spec. `git`, `openssh-client` (SFTP tabs), `xdg-utils`, `glib2` and
-  `polkit` are `Recommends:`.
+  `polkit` are `Recommends:`, and `libsecret-tools` (.deb) / `libsecret` (.rpm) for saving SFTP passwords in the keyring.
 
 `turtlegit --version` and `--help` are handled before any Slint initialisation (work without a display).
 

@@ -47,6 +47,17 @@ pub fn register(app: &AppHandle, actions: &mut ActionRegistry, _menus: &mut Cont
                 let Some(path) = first_target(ctx) else {
                     return report(&app, Err("Nothing to edit".into()));
                 };
+                if let Some(session) = app.sftp.session(ctx.active_pane) {
+                    let label = session.target.display();
+                    super::sftp_files::edit(
+                        &app,
+                        std::sync::Arc::new(session.client.clone()),
+                        label,
+                        path,
+                        setting,
+                    );
+                    return Ok(());
+                }
                 // a big (or binary) file is probably an accidental F4: ask first
                 let limit = app
                     .settings
@@ -71,9 +82,10 @@ pub fn register(app: &AppHandle, actions: &mut ActionRegistry, _menus: &mut Cont
         .with_shortcut(KeyBinding::plain(Key::F(4)))
         .enabled_when({
             let hub = app.admin.clone();
+            let sftp = app.sftp.clone();
             move |ctx| {
                 let target = first_target(ctx);
-                if hub.is_admin(ctx.active_pane) {
+                if hub.is_admin(ctx.active_pane) || sftp.is_remote(ctx.active_pane) {
                     return target.is_some();
                 }
                 target.is_some_and(|p| p.is_file())
@@ -166,7 +178,7 @@ thread_local! {
 }
 
 /// A small centred question window; `on_ok` runs when the user confirms.
-fn confirm(
+pub(crate) fn confirm(
     heading: &str,
     text: &str,
     ok_label: &str,

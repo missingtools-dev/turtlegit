@@ -107,6 +107,29 @@ pub struct SessionOptions {
     pub extra_args: Vec<OsString>,
     /// Extra environment for the ssh process (tests).
     pub extra_env: Vec<(OsString, OsString)>,
+    /// Keyring use for the password prompt: (account, mode), see `keyring`.
+    pub keyring: Option<(super::keyring::Account, &'static str)>,
+    /// End the shared ssh connection as soon as the last session to this server is dropped,
+    /// instead of letting it linger for `ControlPersist` seconds (which would allow a new login
+    /// without authenticating).
+    pub close_shared_when_last: bool,
+}
+
+/// Live sessions per server (`user@host:port`): the shared connection is only ended when the
+/// last one of a server goes away.
+fn live_sessions() -> &'static Mutex<std::collections::HashMap<String, usize>> {
+    static LIVE: std::sync::OnceLock<Mutex<std::collections::HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
+    LIVE.get_or_init(Default::default)
+}
+
+fn live_key(t: &Target) -> String {
+    format!(
+        "{}@{}:{}",
+        t.user.as_deref().unwrap_or(""),
+        t.host,
+        t.port.unwrap_or(0)
+    )
 }
 
 /// The `ssh` arguments (without the program name) for `target`.
@@ -149,12 +172,51 @@ pub fn ssh_args(target: &Target, opts: &SessionOptions) -> Vec<OsString> {
     a
 }
 
+/// Ask the shared (ControlMaster) connection to `target` to exit, so the next login has to
+/// authenticate again. A lingering master (`ControlPersist`) would let a new session in without
+/// any password for up to a minute. Does nothing without a control directory; sessions that
+/// still use the master are cut ("connection lost" in their tab).
+pub fn close_shared(target: &Target, opts: &SessionOptions) {
+    let Some(dir) = &opts.control_dir else { return };
+    let ssh = opts.ssh.clone().unwrap_or_else(|| "ssh".into());
+    let mut cmd = Command::new(ssh);
+    cmd.arg("-o")
+        .arg(format!("ControlPath={}/%C", dir.display()))
+        .args(["-O", "exit"]);
+    if let Some(p) = target.port {
+        cmd.arg("-p").arg(p.to_string());
+    }
+    if let Some(u) = &target.user {
+        cmd.arg("-l").arg(u);
+    }
+    // same extras as the sessions (tests point them at a private sshd and a fake passwd)
+    cmd.args(opts.extra_args.iter())
+        .envs(opts.extra_env.iter().cloned());
+    cmd.arg("--")
+        .arg(&target.host)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut c) = cmd.spawn() {
+        for _ in 0..50 {
+            if matches!(c.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
 /// A running connection. Dropping it ends the ssh process.
 pub struct Session {
     pub client: Client,
     pub target: Target,
     child: Mutex<Child>,
     stderr: Arc<Mutex<String>>,
+    /// Options to end the shared connection with when this is the last session.
+    close_with: Option<SessionOptions>,
 }
 
 impl std::fmt::Debug for Session {
@@ -184,6 +246,9 @@ impl Session {
             ssh_command: None,
         }) {
             cmd.env(k, v);
+        }
+        if let Some((account, mode)) = &opts.keyring {
+            cmd.envs(account.env(mode));
         }
         cmd.envs(opts.extra_env.iter().cloned());
         let mut child = cmd.spawn().map_err(|e| {
@@ -230,11 +295,17 @@ impl Session {
                 });
             }
         };
+        *live_sessions()
+            .lock()
+            .unwrap()
+            .entry(live_key(target))
+            .or_default() += 1;
         Ok(Session {
             client,
             target: target.clone(),
             child: Mutex::new(child),
             stderr,
+            close_with: opts.close_shared_when_last.then(|| opts.clone()),
         })
     }
 
@@ -254,6 +325,19 @@ impl Drop for Session {
         if let Ok(mut c) = self.child.lock() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        let last = {
+            let mut live = live_sessions().lock().unwrap();
+            let n = live.entry(live_key(&self.target)).or_default();
+            *n = n.saturating_sub(1);
+            *n == 0
+        };
+        if last {
+            if let Some(opts) = self.close_with.take() {
+                let target = self.target.clone();
+                // `ssh -O exit` takes a moment: not on the thread that dropped the session
+                std::thread::spawn(move || close_shared(&target, &opts));
+            }
         }
     }
 }

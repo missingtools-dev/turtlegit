@@ -43,6 +43,8 @@ pub enum ListSource {
     Admin(Arc<AdminSession>),
     /// Read from an SFTP server (see [`crate::sftp`]).
     Remote(Arc<crate::sftp::Session>),
+    /// An archive shown like a folder tree, read only (see [`crate::archive::view`]).
+    Archive(Arc<crate::archive::view::ArchiveView>),
 }
 
 impl ListSource {
@@ -53,7 +55,18 @@ impl ListSource {
     pub fn session(&self) -> Option<&Arc<AdminSession>> {
         match self {
             ListSource::Admin(s) => Some(s),
-            ListSource::Local | ListSource::Remote(_) => None,
+            ListSource::Local | ListSource::Remote(_) | ListSource::Archive(_) => None,
+        }
+    }
+
+    pub fn is_archive(&self) -> bool {
+        matches!(self, ListSource::Archive(_))
+    }
+
+    pub fn archive(&self) -> Option<&Arc<crate::archive::view::ArchiveView>> {
+        match self {
+            ListSource::Archive(a) => Some(a),
+            _ => None,
         }
     }
 
@@ -79,6 +92,10 @@ impl ListSource {
     pub fn list(&self, dir: &Path, opts: &ListOptions) -> Result<Vec<FsEntry>, FsError> {
         match self {
             ListSource::Local => fsmodel::list_dir(dir, opts),
+            ListSource::Archive(a) => match a.children(dir) {
+                Some(entries) => Ok(prepare_entries(entries, opts)),
+                None => Err(FsError::NotFound(dir.to_path_buf())),
+            },
             ListSource::Remote(s) => {
                 let entries = crate::sftp::list::fs_entries(&s.client, dir)
                     .map_err(|e| crate::sftp::list::fs_error(dir, &e))?;
@@ -213,6 +230,8 @@ pub fn session_options() -> SessionOptions {
 pub fn banner_state(source: &ListSource) -> i32 {
     match source {
         ListSource::Local => 0,
+        // 6 = an archive shown like a folder
+        ListSource::Archive(_) => 6,
         // 4 = connected SFTP tab, 5 = its connection is gone
         ListSource::Remote(_) if source.is_ended() => 5,
         ListSource::Remote(_) => 4,

@@ -34,6 +34,7 @@ Recommends:     xdg-utils
 Recommends:     glib2
 # administrator mode (pkexec + the installed polkit policy)
 Recommends:     polkit
+Recommends:     libsecret
 
 %description
 TurtleGIT is a Total Commander style dual-pane file manager with git status

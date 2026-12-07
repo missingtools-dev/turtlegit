@@ -3,6 +3,7 @@
 import { Theme } from "../widgets/theme.slint";
 import { OpButton, OpTextField, OpCheckBox, DialogScope } from "fileop_parts.slint";
 import { ListView, ComboBox } from "std-widgets.slint";
+import { PercentBar } from "progress.slint";
 
 export struct ArchiveRow {
     name: string,
@@ -237,6 +238,15 @@ export component PackDialog inherits Window {
     in property <string> status;
     in property <string> error;
     in property <bool> busy: false;
+    // progress while packing: the entry being stored and the whole job
+    in property <string> current;
+    in property <float> file-fraction;
+    in property <string> file-percent;
+    in property <float> total-fraction;
+    in property <string> total-percent;
+    in property <bool> multi: false;
+    in property <string> files-text;
+    in property <string> bytes-text;
     callback pack();
     callback stop();
     callback format-changed();
@@ -258,10 +268,47 @@ export component PackDialog inherits Window {
             Text {
                 text: root.items-text;
                 font-size: Theme.font-size;
+                font-weight: root.busy ? 600 : 400;
                 color: Theme.text;
                 wrap: word-wrap;
             }
-            HorizontalLayout {
+            if root.busy: Text {
+                text: "To: " + root.path;
+                font-size: Theme.font-size;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.busy: Text {
+                text: root.current;
+                font-size: Theme.font-size;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+            if root.busy: PercentBar {
+                height: 20px;
+                fraction: root.file-fraction;
+                percent: root.file-percent;
+            }
+            if root.busy && root.multi: PercentBar {
+                height: 20px;
+                fraction: root.total-fraction;
+                percent: root.total-percent;
+            }
+            if root.busy: HorizontalLayout {
+                Text {
+                    text: root.files-text;
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.bytes-text;
+                    font-size: Theme.font-size;
+                    color: Theme.text;
+                    horizontal-alignment: right;
+                }
+            }
+            if !root.busy: HorizontalLayout {
                 spacing: 8px;
                 Label { text: "Archive:"; }
                 OpTextField {
@@ -272,7 +319,7 @@ export component PackDialog inherits Window {
                     horizontal-stretch: 1;
                 }
             }
-            HorizontalLayout {
+            if !root.busy: HorizontalLayout {
                 spacing: 8px;
                 Label { text: "Format:"; }
                 ComboBox {
@@ -289,7 +336,7 @@ export component PackDialog inherits Window {
                     horizontal-stretch: 1;
                 }
             }
-            Text {
+            if !root.busy: Text {
                 text: root.error != "" ? root.error : root.status;
                 font-size: Theme.font-size-small;
                 color: root.error != "" ? Theme.marked-text : Theme.text-muted;
@@ -298,7 +345,7 @@ export component PackDialog inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
-                OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
+                if !root.busy: OpButton { text: "Cancel"; clicked => { root.cancelled(); } }
                 if !root.busy: OpButton { text: "Pack"; primary: true; clicked => { root.pack(); } }
                 if root.busy: OpButton { text: "Stop"; clicked => { root.stop(); } }
             }

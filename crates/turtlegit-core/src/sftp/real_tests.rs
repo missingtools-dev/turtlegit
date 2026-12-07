@@ -275,3 +275,35 @@ fn real_ssh_connection_loss_is_detected() {
         .unwrap_err()
         .is_disconnected());
 }
+
+#[test]
+fn the_shared_connection_ends_with_the_last_session_when_asked() {
+    let Some(s) = start() else { return };
+    let ctl = std::env::temp_dir().join(format!("tgc-{}", std::process::id()));
+    let mut opts = s.opts.clone();
+    opts.control_dir = Some(ctl.clone());
+    opts.close_shared_when_last = true;
+    let sockets = || std::fs::read_dir(&ctl).map(|d| d.count()).unwrap_or(0);
+    let wait_for = |want_open: bool| {
+        for _ in 0..100 {
+            if (sockets() > 0) == want_open {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    };
+    let a = Session::open(&target(&s), &opts).expect("first session");
+    let b = Session::open(&target(&s), &opts).expect("second session");
+    assert!(wait_for(true), "a shared connection should exist");
+    drop(a);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    assert!(sockets() > 0, "one session is still using it");
+    assert!(b.client.realpath(std::path::Path::new(".")).is_ok());
+    drop(b);
+    assert!(
+        wait_for(false),
+        "the last session ends the shared connection"
+    );
+    let _ = std::fs::remove_dir_all(&ctl);
+}

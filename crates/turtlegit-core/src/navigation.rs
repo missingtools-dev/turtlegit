@@ -250,7 +250,8 @@ impl PaneState {
     }
 
     pub fn has_parent(&self) -> bool {
-        self.dir.parent().is_some()
+        // the top of an archive leads out of it
+        self.dir.parent().is_some() || self.source.is_archive()
     }
 
     /// Index of the first real entry in the row list (1 when a `..` row leads).
@@ -352,6 +353,31 @@ impl PaneState {
         self.source.is_remote()
     }
 
+    /// The folder to remember for the next start: for an archive tab the folder holding it.
+    pub fn persist_dir(&self) -> PathBuf {
+        match self.source.archive() {
+            Some(a) => a
+                .path
+                .parent()
+                .map_or_else(|| PathBuf::from("/"), Path::to_path_buf),
+            None => self.dir.clone(),
+        }
+    }
+
+    /// A tab showing the inside of an archive (read only).
+    pub fn is_archive(&self) -> bool {
+        self.source.is_archive()
+    }
+
+    /// Show the inside of `view` from its top, keeping the view options; history starts over.
+    pub fn enter_archive(&mut self, view: std::sync::Arc<crate::archive::view::ArchiveView>) {
+        self.source = ListSource::Archive(view);
+        self.history = History::new(PathBuf::from("/"));
+        let top = PathBuf::from("/");
+        let entries = self.source.list(&top, &self.options).unwrap_or_default();
+        self.apply_listing(&top, entries, None, false);
+    }
+
     /// A tab whose folders are listed on a worker thread (administrator or SFTP).
     pub fn is_async(&self) -> bool {
         self.source.is_admin() || self.source.is_remote()
@@ -411,7 +437,7 @@ impl PaneState {
     /// (cheap poll for auto-refresh).
     pub fn changed_on_disk(&self) -> bool {
         // An administrator tab is refreshed after its own operations, not by polling.
-        !self.is_async() && mtime_of(&self.dir) != self.dir_mtime
+        !self.is_async() && !self.is_archive() && mtime_of(&self.dir) != self.dir_mtime
     }
 
     /// Go to the parent directory with the cursor on the one we came from.
@@ -642,6 +668,44 @@ mod tests {
         fs::write(d.join("file2.txt"), "12345678").unwrap();
         fs::write(d.join(".hidden"), "h").unwrap();
         d
+    }
+
+    #[test]
+    fn an_archive_tab_walks_its_folders_and_has_a_row_to_leave() {
+        use crate::archive::view::ArchiveView;
+        use crate::archive::{ArchiveEntry, ArchiveKind, Tools};
+        let e = |p: &str, d: bool| ArchiveEntry {
+            path: p.into(),
+            is_dir: d,
+            size: 3,
+            mtime: None,
+        };
+        let view = ArchiveView::from_entries(
+            Path::new("/x/a.zip"),
+            ArchiveKind::Zip,
+            &Tools::default(),
+            &[e("docs/a.txt", false), e("top.txt", false)],
+        );
+        let d = fixture("archive");
+        let mut s = PaneState::open(&d, ListOptions::default()).unwrap();
+        s.enter_archive(std::sync::Arc::new(view));
+        assert!(s.is_archive() && !s.is_async());
+        assert_eq!(s.dir, Path::new("/"));
+        assert!(
+            s.has_parent(),
+            "the top of an archive has a row to leave it"
+        );
+        assert_eq!(names(&s), ["docs", "top.txt"]);
+        s.navigate(Path::new("/docs"), None, true).unwrap();
+        assert_eq!(names(&s), ["a.txt"]);
+        assert!(s.go_parent().unwrap());
+        assert_eq!(s.dir, Path::new("/"));
+        assert!(
+            !s.go_parent().unwrap(),
+            "leaving the archive is the caller's job"
+        );
+        assert!(s.navigate(Path::new("/nope"), None, true).is_err());
+        assert!(!s.changed_on_disk());
     }
 
     fn names(s: &PaneState) -> Vec<&str> {

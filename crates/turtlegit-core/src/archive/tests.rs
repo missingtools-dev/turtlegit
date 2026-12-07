@@ -736,3 +736,63 @@ fn compression_levels_change_the_size_and_every_level_round_trips() {
     assert!(!ArchiveKind::Tar.has_levels() && ArchiveKind::Zip.has_levels());
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn pack_progress_counts_bytes_and_files() {
+    let base = dir("progress");
+    let p = project(&base);
+    // a bigger file so several reads are reported
+    fs::write(p.join("big.bin"), vec![7u8; 300_000]).unwrap();
+    let content: u64 = 1200 + 18 + 4 + 5 + 300_000;
+    for kind in [
+        ArchiveKind::Zip,
+        ArchiveKind::SevenZ,
+        ArchiveKind::TarGz,
+        ArchiveKind::Tar,
+    ] {
+        let file = base.join(format!("p.{}", kind.extension()));
+        let mut seen: Vec<PackProgress> = Vec::new();
+        let n = create_progress(
+            kind,
+            Level::Normal,
+            std::slice::from_ref(&p),
+            &file,
+            &no_cancel,
+            &mut |pp| seen.push(pp.clone()),
+        )
+        .unwrap();
+        let last = seen.last().expect("progress was reported");
+        assert_eq!(n, 5, "{kind:?}");
+        assert_eq!(last.total_size, content, "{kind:?}");
+        assert_eq!(last.total_done, content, "{kind:?}");
+        assert_eq!((last.files_done, last.files_total), (5, 5), "{kind:?}");
+        assert!(
+            seen.windows(2).all(|w| w[0].total_done <= w[1].total_done),
+            "{kind:?}: never goes backwards"
+        );
+        assert!(
+            seen.iter().filter(|s| s.name == "proj/big.bin").count() > 2,
+            "{kind:?}: the big file reports several steps"
+        );
+    }
+}
+
+#[test]
+fn pack_progress_for_a_single_gz() {
+    let base = dir("progress-gz");
+    let src = base.join("one.txt");
+    fs::write(&src, vec![b'x'; 100_000]).unwrap();
+    let out = base.join("one.txt.gz");
+    let mut last = PackProgress::default();
+    create_progress(
+        ArchiveKind::Gz,
+        Level::Normal,
+        &[src],
+        &out,
+        &no_cancel,
+        &mut |p| last = p.clone(),
+    )
+    .unwrap();
+    assert_eq!((last.total_done, last.total_size), (100_000, 100_000));
+    assert_eq!(last.files_done, 1);
+}

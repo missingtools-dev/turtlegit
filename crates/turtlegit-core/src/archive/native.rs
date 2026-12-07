@@ -10,7 +10,8 @@ use flate2::write::GzEncoder;
 
 use super::{
     civil_to_unix, clean_name, link_is_safe, passes_symlink, safe_rel, unix_to_civil, walk_sources,
-    ArchiveEntry, ArchiveError, ExtractOptions, ExtractSummary, Level, Result, Selection,
+    ArchiveEntry, ArchiveError, CountRead, ExtractOptions, ExtractSummary, Level, PackProgress,
+    Result, Selection, Tracker,
 };
 
 const CHUNK: usize = 64 * 1024;
@@ -253,18 +254,27 @@ pub(super) fn create_zip(
     out: &Path,
     level: Level,
     cancel: &dyn Fn() -> bool,
-    on_entry: &mut dyn FnMut(&str),
+    on_entry: &mut dyn FnMut(&PackProgress),
 ) -> Result<usize> {
     use zip::write::SimpleFileOptions;
     let file = File::create(out).map_err(|e| ArchiveError::io("Cannot create the archive", e))?;
     let mut zw = zip::ZipWriter::new(io::BufWriter::new(file));
     let mut count = 0;
-    for (path, name, is_dir) in walk_sources(sources, out) {
+    let items = walk_sources(sources, out);
+    let mut tr = Tracker::new(&items, on_entry);
+    for (path, name, is_dir) in items {
         if cancel() {
             return Err(ArchiveError::Cancelled);
         }
-        on_entry(&name);
         let md = fs::symlink_metadata(&path).map_err(|e| ArchiveError::io(&name, e))?;
+        tr.start(
+            &name,
+            if md.file_type().is_file() {
+                md.len()
+            } else {
+                0
+            },
+        );
         let mode = {
             use std::os::unix::fs::PermissionsExt;
             md.permissions().mode() & 0o777
@@ -302,11 +312,20 @@ pub(super) fn create_zip(
             zw.add_symlink(&name, target.to_string_lossy(), opts)
                 .map_err(zip_err)?;
             count += 1;
+            tr.file_done();
         } else {
             zw.start_file(&name, opts).map_err(zip_err)?;
             let mut f = File::open(&path).map_err(|e| ArchiveError::io(&name, e))?;
-            copy_cancellable(&mut f, &mut zw, cancel)?;
+            copy_cancellable(
+                &mut CountRead {
+                    inner: &mut f,
+                    tracker: &mut tr,
+                },
+                &mut zw,
+                cancel,
+            )?;
             count += 1;
+            tr.file_done();
         }
     }
     let mut w = zw.finish().map_err(zip_err)?;
@@ -423,7 +442,7 @@ pub(super) fn create_tar(
     gz: bool,
     level: Level,
     cancel: &dyn Fn() -> bool,
-    on_entry: &mut dyn FnMut(&str),
+    on_entry: &mut dyn FnMut(&PackProgress),
 ) -> Result<usize> {
     let file = File::create(out).map_err(|e| ArchiveError::io("Cannot create the archive", e))?;
     let writer: Box<dyn Write> = if gz {
@@ -434,18 +453,39 @@ pub(super) fn create_tar(
     let mut builder = tar::Builder::new(writer);
     builder.follow_symlinks(false);
     let mut count = 0;
-    for (path, name, is_dir) in walk_sources(sources, out) {
+    let items = walk_sources(sources, out);
+    let mut tr = Tracker::new(&items, on_entry);
+    for (path, name, is_dir) in items {
         if cancel() {
             return Err(ArchiveError::Cancelled);
         }
-        on_entry(&name);
+        let md = fs::symlink_metadata(&path).map_err(|e| ArchiveError::io(&name, e))?;
+        let regular = md.file_type().is_file();
+        tr.start(&name, if regular { md.len() } else { 0 });
         let res = if is_dir {
             builder.append_dir(&name, &path)
+        } else if regular {
+            // regular files go through a counting reader so the progress moves while they are read
+            let mut header = tar::Header::new_gnu();
+            header.set_metadata(&md);
+            File::open(&path).and_then(|f| {
+                builder.append_data(
+                    &mut header,
+                    &name,
+                    CountRead {
+                        inner: f,
+                        tracker: &mut tr,
+                    },
+                )
+            })
         } else {
-            count += 1;
             builder.append_path_with_name(&path, &name)
         };
         res.map_err(|e| ArchiveError::io(&name, e))?;
+        if !is_dir {
+            count += 1;
+            tr.file_done();
+        }
     }
     let mut writer = builder
         .into_inner()
@@ -527,7 +567,7 @@ pub(super) fn create_gz(
     out: &Path,
     level: Level,
     cancel: &dyn Fn() -> bool,
-    on_entry: &mut dyn FnMut(&str),
+    on_entry: &mut dyn FnMut(&PackProgress),
 ) -> Result<usize> {
     let [src] = sources else {
         return Err(ArchiveError::Failed(
@@ -539,15 +579,22 @@ pub(super) fn create_gz(
             "gz compresses a single file, not a folder; use tar.gz, zip or 7z".into(),
         ));
     }
-    on_entry(
-        &src.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    );
-    let mut input = BufReader::new(open(src)?);
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let size = fs::metadata(src).map_or(0, |m| m.len());
+    let items = [(src.clone(), name.clone(), false)];
+    let mut tr = Tracker::new(&items, on_entry);
+    tr.start(&name, size);
+    let mut input = CountRead {
+        inner: BufReader::new(open(src)?),
+        tracker: &mut tr,
+    };
     let file = File::create(out).map_err(|e| ArchiveError::io("Cannot create the archive", e))?;
     let mut enc = GzEncoder::new(io::BufWriter::new(file), level.gzip());
     copy_cancellable(&mut input, &mut enc, cancel)?;
+    tr.file_done();
     let mut w = enc
         .finish()
         .map_err(|e| ArchiveError::io("Cannot finish the gzip file", e))?;
@@ -652,7 +699,7 @@ pub(super) fn create_7z(
     out: &Path,
     level: Level,
     cancel: &dyn Fn() -> bool,
-    on_entry: &mut dyn FnMut(&str),
+    on_entry: &mut dyn FnMut(&PackProgress),
 ) -> Result<usize> {
     let mut w = sevenz_rust2::ArchiveWriter::create(out).map_err(sz_err)?;
     w.set_content_methods(vec![match level {
@@ -660,12 +707,21 @@ pub(super) fn create_7z(
         l => sevenz_rust2::encoder_options::Lzma2Options::from_level(l.lzma_preset()).into(),
     }]);
     let mut count = 0;
-    for (path, name, is_dir) in walk_sources(sources, out) {
+    let items = walk_sources(sources, out);
+    let mut tr = Tracker::new(&items, on_entry);
+    for (path, name, is_dir) in items {
         if cancel() {
             return Err(ArchiveError::Cancelled);
         }
-        on_entry(&name);
         let md = fs::symlink_metadata(&path).map_err(|e| ArchiveError::io(&name, e))?;
+        tr.start(
+            &name,
+            if md.file_type().is_file() {
+                md.len()
+            } else {
+                0
+            },
+        );
         if md.file_type().is_symlink() {
             continue; // 7z has no portable links; they are left out
         }
@@ -674,8 +730,16 @@ pub(super) fn create_7z(
             w.push_archive_entry::<File>(entry, None).map_err(sz_err)?;
         } else {
             let f = File::open(&path).map_err(|e| ArchiveError::io(&name, e))?;
-            w.push_archive_entry(entry, Some(f)).map_err(sz_err)?;
+            w.push_archive_entry(
+                entry,
+                Some(CountRead {
+                    inner: f,
+                    tracker: &mut tr,
+                }),
+            )
+            .map_err(sz_err)?;
             count += 1;
+            tr.file_done();
         }
     }
     w.finish()

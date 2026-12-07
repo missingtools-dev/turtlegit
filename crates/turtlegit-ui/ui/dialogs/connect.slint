@@ -3,7 +3,7 @@
 // the login itself (keys, passwords, host key question) is done by OpenSSH.
 import { Theme } from "../widgets/theme.slint";
 import { OpButton, OpTextField, DialogScope } from "fileop_parts.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, CheckBox } from "std-widgets.slint";
 
 export struct ConnRow {
     label: string,
@@ -28,10 +28,15 @@ export component ConnectDialog inherits Window {
     in-out property <string> folder-text;
     in-out property <string> name-text;
     in property <string> error;
+    in property <string> notice;
+    in-out property <bool> remember-password;
+    /// Empty = the system keyring can be used; else why not.
+    in property <string> keyring-problem;
     callback select(int);
     callback connect-clicked();
     callback save-clicked();
     callback remove-clicked();
+    callback forget-clicked();
     callback close-clicked();
 
     title: "Connect to server";
@@ -151,8 +156,20 @@ export component ConnectDialog inherits Window {
                     accepted(t) => { root.save-clicked(); }
                 }
             }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 80px; }
+                CheckBox {
+                    text: root.name-text == "" ? "Save password in the system keyring (needs a name under \"Save as\")" : "Save password in the system keyring";
+                    enabled: root.keyring-problem == "" && root.name-text != "";
+                    checked <=> root.remember-password;
+                }
+            }
             Text {
-                text: root.error != "" ? root.error : "Passwords are never stored: OpenSSH asks for them when needed.";
+                text: root.error != "" ? root.error
+                    : root.notice != "" ? root.notice
+                    : root.keyring-problem != "" ? "Password saving is off: " + root.keyring-problem + "."
+                    : "Passwords are only ever kept in the system keyring (never in a file); OpenSSH asks for them when needed.";
                 font-size: Theme.font-size-small;
                 color: root.error != "" ? Theme.marked-text : Theme.text-muted;
                 wrap: word-wrap;
@@ -160,6 +177,11 @@ export component ConnectDialog inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 OpButton { text: "Save"; clicked => { root.save-clicked(); } }
+                OpButton {
+                    text: "Forget password";
+                    enabled: root.keyring-problem == "" && root.selected >= 0 && root.rows[root.selected].kind == 0;
+                    clicked => { root.forget-clicked(); }
+                }
                 OpButton {
                     text: "Remove";
                     enabled: root.selected >= 0 && root.rows[root.selected].kind == 0;

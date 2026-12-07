@@ -198,7 +198,17 @@ software is needed. RAR (read only) and tar.bz2 / tar.xz / tar.zst need a progra
 - Safety: names that would leave the target folder (`..`, absolute paths), links that point outside it and
   writing through symlinked folders are refused and counted as skipped; setuid/setgid bits are dropped; existing
   files are kept unless *Overwrite existing files* is ticked.
-- Not (yet) supported: passwords / encrypted archives, browsing an archive inside the pane like a folder,
+- **Enter on an archive** (zip, 7z, rar, tar, tar.gz, ...; not jar, apk, epub, cbz, which keep opening with
+  their own program) shows its content in the pane like a folder, **read only**. A blue strip above the list
+  names the archive; click it, press `..` or Backspace at the top, or type another folder in the path bar to
+  leave. Inside: move through the folders, mark, sort, **F3** views a file (extracted to a private temporary
+  copy), and **F5** (or dragging to the other pane) copies the marked items, else the item under the cursor,
+  into the other pane's folder; existing names are only replaced after a question. Everything that would change
+  the archive or look at files on disk (move, delete, rename, new folder or file, paste, edit, properties,
+  search, multi-rename, checksums, pack) says that the archive is read only. Reading a big compressed
+  archive (tar.gz, solid 7z) takes a moment because it has to be read through once. To change an
+  archive, use a program made for it.
+- Not (yet) supported: passwords / encrypted archives, changing an archive in place,
   creating RAR, single bz2/xz/zst files; 7z archives that use PPMd, BZip2 or AES need 7-Zip installed.
 
 ## 3b. SFTP: tabs on remote servers
@@ -206,7 +216,8 @@ software is needed. RAR (read only) and tar.bz2 / tar.xz / tar.zst need a progra
 A tab can show a folder on a server you can reach with SSH. The program uses the **OpenSSH client**
 (`ssh`, installed on practically every Linux system) for the connection, so your keys, the ssh agent,
 `~/.ssh/config` (host aliases, jump hosts, ports, identity files) and the usual `known_hosts` rules all apply.
-Nothing is stored except the names you save yourself; **passwords are never stored**.
+Nothing is stored except the names you save yourself; **passwords are never written to a file**. The only
+place a password can be kept is the system keyring, and only when you tick the box described below.
 
 **Connecting.** Any of these opens a *new tab* named `user@host` in the active pane:
 - type `sftp://user@host/folder` (or `sftp://host`, `sftp://user@host:2222/var/log`) in the path bar (Ctrl+L);
@@ -218,8 +229,20 @@ Nothing is stored except the names you save yourself; **passwords are never stor
 If the server needs a password, a key passphrase or the first-time host-key confirmation, a small dialog of
 this program asks (OpenSSH decides when; the answer is passed on to it and not kept).
 
+**Saving a password.** For a saved connection (one with a name under *Save as*), tick *Save password in the
+system keyring*. The next time you connect, the password dialog appears once and what you type is stored in
+your desktop's keyring (GNOME Keyring, KWallet, ... through `secret-tool`, package `libsecret-tools`); from then
+on the connection logs in without asking. Only the *password* question is answered from the keyring, never key
+passphrases or the host-key question. If the server rejects the saved password (it was changed), the entry is
+dropped and the dialog asks again, once. Removing the saved connection or saving it with the box unticked
+deletes the keyring entry. Without `secret-tool` or a running keyring the box is greyed out and says why;
+there is no weaker fallback. Passwords never appear in `settings.toml`.
+*Forget password* in the dialog (select the saved connection) deletes the entry at once and ends a lingering
+shared ssh connection, so the next connect asks again and, with the box ticked, saves the new password.
+Changing user, host or port of a saved connection also deletes the entry stored under the old values.
+
 **Working in a remote tab.** A green strip above the file list says `SFTP user@host - click to disconnect`;
-clicking it turns the tab into a normal local tab again. The tab behaves like any other: Enter / Backspace,
+clicking it ends the connection and closes the tab; the pane returns to the tab it was opened from (a server tab that is the only tab of its pane becomes a normal local tab instead). The tab behaves like any other: Enter / Backspace,
 history, sorting, marking, the path bar (absolute paths on the server). Files can be
 - copied or moved with F5 / F6 between the remote tab and a local tab, or between two servers (the data passes
   through this computer), by the dialog or by dragging between the panes;
@@ -239,8 +262,17 @@ as links. A transfer that is interrupted starts again from the beginning (no res
 `Connection lost - click to reconnect`; Refresh (F9 menu / Ctrl+R) or a click on the strip logs in again and
 shows the same folder. Running transfers stop with an error.
 
-**Not available in a remote tab:** git, opening a file with another program, F3 / F4 viewer and editor
-(copy the file to the other pane first), the clipboard (Ctrl+C / Ctrl+V), search, archives, multi-rename,
+**F3 and F4 in a remote tab.** F3 downloads the file into a private temporary folder (the status bar shows
+how far it is) and opens the built-in viewer on that copy. F4 downloads it and starts your editor
+(Settings > Options > Integrations) on the copy. The first time the copy is saved, a question asks whether to
+upload the changes; after a yes, every later save of that edit session is uploaded without asking. The
+upload goes into the same file on the server, so owner and permissions stay. If somebody changed the
+file on the server after you opened it, you are asked before it is overwritten; on a no the edited copy is
+kept and its folder is named in the status bar. An editor that hands the file to an already running
+instance and exits at once (for example `code` without `--wait`) is fine: the copy is watched for 30 more
+minutes. The temporary copies are deleted afterwards.
+
+**Not available in a remote tab:** git, opening a file with another program, the clipboard (Ctrl+C / Ctrl+V), search, archives, multi-rename,
 checksums and directory comparison. Remote tabs are not restored when the program starts again.
 
 ## 4. Viewer and editor

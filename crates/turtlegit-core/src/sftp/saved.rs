@@ -22,6 +22,8 @@ pub struct SavedConnection {
     pub path: String,
     /// Private key file; empty = ssh's own choice (agent, config, default keys).
     pub identity: String,
+    /// The password is kept in the system keyring (never in this file).
+    pub save_password: bool,
 }
 
 impl SavedConnection {

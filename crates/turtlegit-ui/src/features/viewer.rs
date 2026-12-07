@@ -53,12 +53,15 @@ static WRAP_DEFAULT: AtomicBool = AtomicBool::new(false);
 
 pub fn register(app: &AppHandle, actions: &mut ActionRegistry, _menus: &mut ContextMenuRegistry) {
     let hub = app.admin.clone();
+    let sftp = app.sftp.clone();
     let app = app.clone();
     let action = Action::new(VIEW, "View", move |ctx| view_cursor(&app, ctx))
         .with_shortcut(KeyBinding::plain(Key::F(3)))
         // protected files of an administrator tab cannot be probed from here
         .enabled_when(move |ctx| {
-            (hub.is_admin(ctx.active_pane) && ctx.cursor.is_some()) || is_viewable(ctx)
+            ((hub.is_admin(ctx.active_pane) || sftp.is_remote(ctx.active_pane))
+                && ctx.cursor.is_some())
+                || is_viewable(ctx)
         });
     if let Err(e) = actions.register(action) {
         tracing::warn!("cannot register {VIEW}: {e}");
@@ -79,6 +82,11 @@ fn view_cursor(app: &AppHandle, ctx: &ActionContext) -> ActionResult {
         .ok_or_else(|| ActionError::Failed("no file under the cursor".into()))?;
     if let Some(session) = app.admin.session(ctx.active_pane) {
         crate::features::admin_files::view(app, session, path);
+        return Ok(());
+    }
+    if let Some(session) = app.sftp.session(ctx.active_pane) {
+        let label = session.target.display();
+        crate::features::sftp_files::view(app, Arc::new(session.client.clone()), label, path);
         return Ok(());
     }
     open_viewer(app, &path).map_err(|e| {

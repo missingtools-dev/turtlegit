@@ -13,7 +13,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use turtlegit_core::actions::{Action, ActionError, ActionId, ActionRegistry, PaneSide};
 use turtlegit_core::menu::ContextMenuRegistry;
 use turtlegit_core::navigation::home_dir;
-use turtlegit_core::sftp::{user_config_hosts, SavedConnection, Target};
+use turtlegit_core::sftp::{keyring, user_config_hosts, SavedConnection, Target};
 
 use crate::app::AppHandle;
 use crate::theme;
@@ -119,6 +119,7 @@ impl State {
 
     fn select(&self, d: &ConnectDialog, i: i32) {
         d.set_error(SharedString::new());
+        d.set_notice(SharedString::new());
         let saved = usize::try_from(i)
             .ok()
             .and_then(|i| self.entries.borrow().get(i).cloned());
@@ -146,6 +147,12 @@ impl State {
                 .into(),
         );
         d.set_name_text(if s.from_config { "" } else { s.label.as_str() }.into());
+        let remembered = self.app.settings.lock().is_ok_and(|st| {
+            st.sftp_connections
+                .iter()
+                .any(|c| c.save_password && !s.from_config && c.label() == s.label)
+        });
+        d.set_remember_password(remembered && d.get_keyring_problem().is_empty());
     }
 
     /// The fields as a saved connection, or why they are not one.
@@ -185,6 +192,9 @@ impl State {
             port,
             path,
             identity: String::new(),
+            save_password: d.get_remember_password()
+                && d.get_keyring_problem().is_empty()
+                && !d.get_name_text().trim().is_empty(),
         };
         if c.target().is_none() {
             return Err("Enter the server (host name or address)".into());
@@ -210,6 +220,15 @@ impl State {
             };
             match s.sftp_connections.iter_mut().find(|o| same(o)) {
                 Some(o) => {
+                    // a saved password belongs to user, host and port: drop the old one when
+                    // those changed or saving was switched off
+                    let old = o.target().map(|t| keyring::Account::of(&t));
+                    let new = c.target().map(|t| keyring::Account::of(&t));
+                    if let Some(old) =
+                        old.filter(|old| !c.save_password || Some(old) != new.as_ref())
+                    {
+                        keyring::clear(&old);
+                    }
                     // keep a key file chosen by editing the settings file
                     let identity = std::mem::take(&mut o.identity);
                     *o = SavedConnection {
@@ -226,6 +245,16 @@ impl State {
     }
 }
 
+/// Delete the saved password of `target` from the keyring and end a lingering shared ssh
+/// connection to it (which would let the next login in without asking).
+fn forget_password(target: &Target) {
+    keyring::clear(&keyring::Account::of(target));
+    let target = target.clone();
+    std::thread::spawn(move || {
+        turtlegit_core::sftp::close_shared(&target, &crate::panes::session_options());
+    });
+}
+
 /// Open the dialog (or raise the one that is open); Connect opens a tab in the pane `side`.
 pub fn show(app: &AppHandle, side: PaneSide) -> Result<(), slint::PlatformError> {
     if let Some(dlg) = OPEN.with(|o| o.borrow().as_ref().and_then(Weak::upgrade)) {
@@ -239,6 +268,7 @@ pub fn show(app: &AppHandle, side: PaneSide) -> Result<(), slint::PlatformError>
         entries: RefCell::new(Vec::new()),
     });
     state.reload();
+    dlg.set_keyring_problem(keyring::availability().err().unwrap_or_default().into());
     dlg.set_rows(ModelRc::from(state.rows.clone()));
     dlg.on_select({
         let (state, weak) = (state.clone(), dlg.as_weak());
@@ -254,6 +284,25 @@ pub fn show(app: &AppHandle, side: PaneSide) -> Result<(), slint::PlatformError>
             if let Some(d) = weak.upgrade() {
                 state.save(&d);
             }
+        }
+    });
+    dlg.on_forget_clicked({
+        let (state, weak) = (state.clone(), dlg.as_weak());
+        move || {
+            let Some(d) = weak.upgrade() else { return };
+            let entries = state.entries.borrow().clone();
+            let Some(sel) = usize::try_from(d.get_selected())
+                .ok()
+                .and_then(|i| entries.get(i))
+            else {
+                return;
+            };
+            forget_password(&sel.target);
+            d.set_error(SharedString::new());
+            d.set_notice(
+                "The saved password is deleted from the keyring; the next connect asks for it again."
+                    .into(),
+            );
         }
     });
     dlg.on_remove_clicked({
@@ -272,6 +321,11 @@ pub fn show(app: &AppHandle, side: PaneSide) -> Result<(), slint::PlatformError>
             }
             if let Ok(mut s) = state.app.settings.lock() {
                 let label = sel.label.clone();
+                for c in s.sftp_connections.iter().filter(|c| c.label() == label) {
+                    if let Some(t) = c.target() {
+                        forget_password(&t);
+                    }
+                }
                 s.sftp_connections.retain(|c| c.label() != label);
             }
             persist(&state.app);

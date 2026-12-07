@@ -30,8 +30,10 @@ use turtlegit_core::settings::Settings;
 use turtlegit_core::tabs::{tab_title, PaneTabsSetting, TabList, TabSetting, TAB_TITLE_MAX};
 
 mod admin;
+mod archive;
 mod dnd;
 mod remote;
+pub(crate) use remote::session_options;
 
 use crate::adminhub::RetryOp;
 use admin::Hist;
@@ -214,10 +216,16 @@ impl Inner {
                 } else {
                     slot.as_ref().and_then(|s| s.source.remote())
                 };
+                let archive = if i == active {
+                    self.pane(side).state.source.archive()
+                } else {
+                    slot.as_ref().and_then(|s| s.source.archive())
+                };
                 TabItem {
-                    title: match remote {
-                        Some(s) => tab_title(Path::new(&s.target.display()), TAB_TITLE_MAX),
-                        None => tab_title(dir, TAB_TITLE_MAX),
+                    title: match (remote, archive) {
+                        (Some(s), _) => tab_title(Path::new(&s.target.display()), TAB_TITLE_MAX),
+                        (None, Some(a)) => tab_title(&a.path, TAB_TITLE_MAX),
+                        _ => tab_title(dir, TAB_TITLE_MAX),
                     }
                     .into(),
                     path: dir.to_string_lossy().as_ref().into(),
@@ -268,6 +276,7 @@ pub struct Ui {
     admin_timer: Timer,
     /// Background jobs of SFTP tabs (see `panes/remote.rs`).
     remote_jobs: RefCell<Vec<remote::RemoteJob>>,
+    archive_jobs: RefCell<Vec<archive::ArchiveJob>>,
     /// Banner state of the two panes at the last poll (a helper that ended redraws the strip).
     last_banner: Cell<[i32; 2]>,
     admin_hint_shown: Cell<bool>,
@@ -387,6 +396,7 @@ impl Ui {
             admin_jobs: RefCell::new(Vec::new()),
             admin_timer: Timer::default(),
             remote_jobs: RefCell::new(Vec::new()),
+            archive_jobs: RefCell::new(Vec::new()),
             last_banner: Cell::new([0, 0]),
             admin_hint_shown: Cell::new(false),
             size_jobs: RefCell::default(),
@@ -412,6 +422,7 @@ impl Ui {
                 if let Some(ui) = weak.upgrade() {
                     ui.poll_admin_jobs();
                     ui.poll_remote_jobs();
+                    ui.poll_archive_jobs();
                 }
             });
         window.invoke_focus_table(0);
@@ -987,12 +998,18 @@ impl Ui {
 
     /// Background git refresh for the shown folder; an administrator tab has no git.
     fn request_git(&self, side: PaneSide, dir: &Path) {
-        if !self.is_async_side(side) {
+        if !self.is_async_side(side) && !self.is_archive_side(side) {
             self.app.git_status().request_refresh(dir);
         }
     }
 
     fn go_parent(&self, side: PaneSide) {
+        // the top of an archive leads out of it
+        if self.is_archive_side(side) && self.inner.borrow().pane(side).state.dir == Path::new("/")
+        {
+            self.leave_archive(side);
+            return;
+        }
         if self.is_async_side(side) {
             let (parent, from) = {
                 let i = self.inner.borrow();
@@ -1073,6 +1090,11 @@ impl Ui {
             EnterAction::OpenFile(_) if self.is_admin_side(side) => {
                 self.invoke(ActionId("file.view"));
             }
+            // an archive file opens like a folder; a file inside one goes to the viewer
+            EnterAction::OpenFile(_) if self.is_archive_side(side) => {
+                self.invoke(ActionId("file.view"));
+            }
+            EnterAction::OpenFile(p) if self.try_open_archive(side, &p) => {}
             EnterAction::OpenFile(p) => match external::open_default(&p) {
                 Ok(()) => self.status(format!("Opened {}", p.display())),
                 Err(e) => self.status(format!("Cannot open {}: {e}", p.display())),
@@ -1093,6 +1115,24 @@ impl Ui {
                 return false;
             }
         };
+        // inside an archive a path that is one of its folders stays inside; any other leaves it
+        if let Some(view) = self
+            .inner
+            .borrow()
+            .pane(side)
+            .state
+            .source
+            .archive()
+            .cloned()
+        {
+            if view.has_folder(&target) {
+                return self.navigate(side, &target, None, true);
+            }
+            drop(view);
+        }
+        if self.is_archive_side(side) {
+            self.leave_archive(side);
+        }
         if self.is_async_side(side) {
             return self.async_navigate(side, &target, None, Hist::Record, true);
         }
@@ -1425,7 +1465,10 @@ impl Ui {
             }
             TableKey::Tab => self.switch_pane(),
             TableKey::Escape => {
-                if !self.cancel_admin_jobs(side) && !self.cancel_remote_jobs(side) {
+                if !self.cancel_admin_jobs(side)
+                    && !self.cancel_remote_jobs(side)
+                    && !self.cancel_archive_jobs(side)
+                {
                     self.status("");
                 }
             }
@@ -1553,6 +1596,34 @@ impl Ui {
     }
 
     fn invoke_with(&self, id: ActionId, ctx: &ActionContext) {
+        if self.is_archive_side(ctx.active_pane) {
+            match id.0 {
+                "file.copy" => {
+                    self.archive_copy_out(ctx.active_pane, ctx);
+                    return;
+                }
+                "file.view" => {
+                    self.archive_view_file(ctx.active_pane, ctx);
+                    return;
+                }
+                _ if archive::archive_blocked(id)
+                    || turtlegit_core::adminmode::is_git_action(&id) =>
+                {
+                    self.status(format!("{}: not available inside it", archive::READ_ONLY));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if matches!(id.0, "file.copy" | "file.move" | "file.paste")
+            && self.is_archive_side(ctx.active_pane.other())
+        {
+            self.status(format!(
+                "{}: nothing can be copied or moved into it",
+                archive::READ_ONLY
+            ));
+            return;
+        }
         if turtlegit_core::adminmode::is_git_action(&id) && self.is_admin_side(ctx.active_pane) {
             self.status("Git is not available in an administrator tab");
             return;
@@ -1794,6 +1865,13 @@ impl Ui {
     /// Open the inline editor on the cursor row (`text` overrides the initial
     /// text, used to re-open after a failed rename).
     fn begin_rename(&self, side: PaneSide, text: Option<&str>) {
+        if self.is_archive_side(side) {
+            self.status(format!(
+                "{}: nothing can be renamed in it",
+                archive::READ_ONLY
+            ));
+            return;
+        }
         let (row, name, is_dir) = {
             let i = self.inner.borrow();
             let st = &i.pane(side).state;
@@ -2185,8 +2263,8 @@ impl Ui {
     /// Store directories and view options for the next start.
     pub fn save_into(&self, s: &mut Settings) {
         let i = self.inner.borrow();
-        s.left_path = Some(i.left.state.dir.clone());
-        s.right_path = Some(i.right.state.dir.clone());
+        s.left_path = Some(i.left.state.persist_dir());
+        s.right_path = Some(i.right.state.persist_dir());
         s.show_hidden = i.left.state.options.show_hidden;
         s.left_view = i.left.state.view_state();
         s.right_view = i.right.state.view_state();
@@ -2209,8 +2287,6 @@ fn remote_blocked(id: ActionId) -> bool {
     matches!(
         n,
         "file.open"
-            | "file.edit"
-            | "file.view"
             | "file.compare"
             | "file.clip-copy"
             | "file.clip-cut"
@@ -2267,7 +2343,7 @@ fn tabs_setting(i: &Inner, side: PaneSide) -> PaneTabsSetting {
             new_active = list.len();
         }
         list.push(TabSetting {
-            path: st.dir.clone(),
+            path: st.persist_dir(),
             view: st.view_state(),
         });
     }

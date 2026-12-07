@@ -208,6 +208,12 @@ impl Ui {
             Some(d) => d.side,
             None => return false,
         };
+        if self.is_archive_side(side) {
+            self.status(
+                "Dragging out of an archive is not possible; drop on the other pane to copy out",
+            );
+            return false;
+        }
         if self.is_admin_side(side) {
             self.status("Dragging out of an administrator tab is not possible (the files belong to root); use copy to the other pane");
             return false;
@@ -373,6 +379,9 @@ impl Ui {
     /// 0 refuse, 1 copy, 2 move: what a drop on `target` would do right now.
     fn drop_action(&self, target: PaneSide) -> i32 {
         match &*self.dnd.drag.borrow() {
+            // an archive is read only: nothing can be dropped on it, and a drag out of it copies
+            Some(_) if self.is_archive_side(target) => 0,
+            Some(d) if self.is_archive_side(d.side) && dnd::is_other_pane(d.side, target) => 1,
             Some(d) if dnd::is_other_pane(d.side, target) => {
                 if dnd::op_for_shift(self.dnd.shift.get())
                     == turtlegit_core::opsupport::OpKind::Move
@@ -394,6 +403,10 @@ impl Ui {
         if !dnd::is_other_pane(d.side, target) {
             return;
         }
+        if self.is_archive_side(target) {
+            self.status("An archive is read only: nothing can be dropped on it");
+            return;
+        }
         let dest = self.inner.borrow().pane(target).state.dir.clone();
         let ctx = ActionContext {
             active_pane: d.side,
@@ -404,6 +417,10 @@ impl Ui {
         };
         // The window's own modifier tracking misses SHIFT when the window is not focused
         // (e.g. right after a dialog closed); the X server knows the real state.
+        if self.is_archive_side(d.side) {
+            self.archive_copy_out(d.side, &ctx);
+            return;
+        }
         let shift = self.dnd.shift.get() || dnd::x11_pointer().is_some_and(|p| p.shift);
         let kind = dnd::op_for_shift(shift);
         self.start_drop(kind, &ctx, d.set.whole_marked);
@@ -464,6 +481,10 @@ impl Ui {
         let files = std::mem::take(&mut *self.dnd.external.borrow_mut());
         let pointer = dnd::x11_pointer();
         let target = self.pane_at(pointer.map(|p| (p.x, p.y)));
+        if self.is_archive_side(target) {
+            self.status("An archive is read only: nothing can be dropped on it");
+            return;
+        }
         if self.is_admin_side(PaneSide::Left) || self.is_admin_side(PaneSide::Right) {
             self.status("Dropping files from other applications is not available while an administrator tab is shown");
             return;

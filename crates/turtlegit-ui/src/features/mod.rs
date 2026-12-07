@@ -49,6 +49,7 @@ pub mod properties;
 pub mod search;
 pub mod settings_appearance;
 pub mod sftp;
+pub mod sftp_files;
 pub mod tabs;
 pub mod view_theme;
 pub mod viewer;

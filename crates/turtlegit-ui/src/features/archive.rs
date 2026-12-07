@@ -14,8 +14,8 @@ use turtlegit_core::actions::{
     Action, ActionContext, ActionError, ActionId, ActionRegistry, Key, KeyBinding, PaneSide,
 };
 use turtlegit_core::archive::{
-    create_with_level, default_pack_name, detect, extract, extract_folder_name, list,
-    pack_file_name, ArchiveEntry, ArchiveKind, ExtractOptions, Level, Selection, ToolPaths, Tools,
+    create_progress, default_pack_name, detect, extract, extract_folder_name, list, pack_file_name,
+    ArchiveEntry, ArchiveKind, ExtractOptions, Level, PackProgress, Selection, ToolPaths, Tools,
 };
 use turtlegit_core::menu::{
     ContextMenuProvider, ContextMenuRegistry, MenuContext, MenuEntry, MenuTarget,
@@ -576,6 +576,52 @@ fn open_browser(app: &AppHandle, archive: PathBuf, cwd: PathBuf) -> Result<(), S
 
 // ----------------------------------------------------------------- pack ---
 
+/// What the Pack window shows for one progress report.
+#[derive(Debug, PartialEq)]
+struct PackView {
+    current: String,
+    file_fraction: f32,
+    file_percent: String,
+    total_fraction: f32,
+    total_percent: String,
+    /// More than one file: the second ("total") bar is shown.
+    multi: bool,
+    files_text: String,
+    bytes_text: String,
+}
+
+fn pack_view(p: &PackProgress) -> PackView {
+    let ratio = |done: u64, all: u64| {
+        if all == 0 {
+            0.0
+        } else {
+            (done as f64 / all as f64).clamp(0.0, 1.0) as f32
+        }
+    };
+    let file_fraction = ratio(p.file_done, p.file_size);
+    // a job of only empty files and folders has no bytes: count files instead
+    let total_fraction = if p.total_size > 0 {
+        ratio(p.total_done, p.total_size)
+    } else {
+        ratio(p.files_done as u64, p.files_total as u64)
+    };
+    let percent = |f: f32| format!("{}%", (f * 100.0).floor() as u32);
+    PackView {
+        current: p.name.clone(),
+        file_fraction,
+        file_percent: percent(file_fraction),
+        total_fraction,
+        total_percent: percent(total_fraction),
+        multi: p.files_total > 1,
+        files_text: format!("{} / {} file(s)", p.files_done, p.files_total),
+        bytes_text: format!(
+            "{} / {}",
+            human_size(p.total_done),
+            human_size(p.total_size)
+        ),
+    }
+}
+
 fn open_pack(
     app: &AppHandle,
     sources: Vec<PathBuf>,
@@ -677,6 +723,14 @@ fn open_pack(
             d.set_error("".into());
             d.set_busy(true);
             d.set_status("Packing...".into());
+            d.set_current("Preparing...".into());
+            d.set_file_fraction(0.0);
+            d.set_file_percent("0%".into());
+            d.set_total_fraction(0.0);
+            d.set_total_percent("0%".into());
+            d.set_files_text("".into());
+            d.set_bytes_text("".into());
+            d.set_multi(false);
             let dest = out.parent().map(Path::to_path_buf).unwrap_or_default();
             let sources = sources.clone();
             let (weak_progress, weak_done, app_done, out_done) =
@@ -687,13 +741,24 @@ fn open_pack(
                 move |ctx| {
                     let cancel = || ctx.is_cancelled();
                     let last = RefCell::new(Instant::now());
-                    create_with_level(kind, level, &sources, &out, &cancel, &mut |name| {
-                        if last.borrow().elapsed() > Duration::from_millis(150) {
-                            *last.borrow_mut() = Instant::now();
-                            let text = format!("Packing {name}");
-                            let _ = weak_progress
-                                .upgrade_in_event_loop(move |d| d.set_status(text.into()));
+                    create_progress(kind, level, &sources, &out, &cancel, &mut |p| {
+                        // the window is refreshed about ten times a second, not per chunk
+                        let finished = p.total_size > 0 && p.total_done == p.total_size;
+                        if !finished && last.borrow().elapsed() < Duration::from_millis(100) {
+                            return;
                         }
+                        *last.borrow_mut() = Instant::now();
+                        let view = pack_view(p);
+                        let _ = weak_progress.upgrade_in_event_loop(move |d| {
+                            d.set_current(view.current.into());
+                            d.set_file_fraction(view.file_fraction);
+                            d.set_file_percent(view.file_percent.into());
+                            d.set_total_fraction(view.total_fraction);
+                            d.set_total_percent(view.total_percent.into());
+                            d.set_multi(view.multi);
+                            d.set_files_text(view.files_text.into());
+                            d.set_bytes_text(view.bytes_text.into());
+                        });
                     })
                     .map_err(|e| e.to_string())
                 },
@@ -786,6 +851,38 @@ mod tests {
         };
         b.refilter();
         b
+    }
+
+    #[test]
+    fn pack_view_shows_percentages_and_counts() {
+        let v = pack_view(&PackProgress {
+            name: "proj/big.bin".into(),
+            file_done: 50,
+            file_size: 200,
+            total_done: 1050,
+            total_size: 2000,
+            files_done: 3,
+            files_total: 7,
+        });
+        assert_eq!(
+            (v.file_percent.as_str(), v.total_percent.as_str()),
+            ("25%", "52%")
+        );
+        assert!(v.multi);
+        assert_eq!(v.files_text, "3 / 7 file(s)");
+        let one = pack_view(&PackProgress {
+            files_total: 1,
+            ..PackProgress::default()
+        });
+        assert!(!one.multi);
+        assert_eq!(one.file_percent, "0%");
+        // only folders: counted by files, never divides by zero
+        let empty = pack_view(&PackProgress {
+            files_done: 1,
+            files_total: 2,
+            ..PackProgress::default()
+        });
+        assert_eq!(empty.total_percent, "50%");
     }
 
     #[test]

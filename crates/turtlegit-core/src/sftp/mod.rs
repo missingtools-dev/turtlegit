@@ -3,6 +3,8 @@
 //! program: OpenSSH does the connection, login, host keys and configuration.
 
 pub mod client;
+pub mod edit;
+pub mod keyring;
 pub mod list;
 pub mod ops;
 pub mod props;
@@ -24,4 +26,4 @@ pub use client::{
 };
 pub use proto::{owner_group_of_longname, Attrs};
 pub use saved::{config_hosts, user_config_hosts, SavedConnection};
-pub use session::{parse_url, ssh_args, Session, SessionOptions, Target};
+pub use session::{close_shared, parse_url, ssh_args, Session, SessionOptions, Target};

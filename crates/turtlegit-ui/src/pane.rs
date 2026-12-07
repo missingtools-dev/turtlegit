@@ -213,7 +213,7 @@ impl PaneController {
     /// schedules a background refresh).
     pub fn apply_git(&mut self) {
         // The helper of an administrator tab does not run git: no badge, no overlays.
-        if self.state.is_admin() {
+        if self.state.is_admin() || self.state.is_archive() {
             self.badge = RepoBadge::default();
             self.stamp = (None, RepoStamp::default());
             self.adapter.set_statuses(&[]);
@@ -263,7 +263,7 @@ impl PaneController {
         let text = match self.state.source.session() {
             // a server's free space is not asked for here (the UI thread must never wait on
             // the network)
-            _ if self.state.is_remote() => String::new(),
+            _ if self.state.is_remote() || self.state.is_archive() => String::new(),
             Some(s) if s.is_alive() => s
                 .disk_space(dir)
                 .map(|(free, total)| {

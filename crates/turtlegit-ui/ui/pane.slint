@@ -317,10 +317,10 @@ export component Pane inherits Rectangle {
             spacing: 2px;
         Rectangle {
             horizontal-stretch: 1;
-            background: root.info.banner-kind == 4 ? Theme.remote-tint : root.info.banner-kind > 0 ? Theme.admin-tint : Theme.surface;
-            border-width: root.info.banner-kind > 0 ? 2px : 1px;
+            background: root.info.banner-kind == 6 ? Theme.surface : root.info.banner-kind == 4 ? Theme.remote-tint : root.info.banner-kind > 0 ? Theme.admin-tint : Theme.surface;
+            border-width: root.info.banner-kind > 0 && root.info.banner-kind != 6 ? 2px : 1px;
             border-color: path-input.has-focus ? Theme.accent
-                : root.info.banner-kind == 4 ? Theme.remote-bg : root.info.banner-kind > 0 ? Theme.admin-bg : Theme.border;
+                : root.info.banner-kind == 6 ? Theme.border : root.info.banner-kind == 4 ? Theme.remote-bg : root.info.banner-kind > 0 ? Theme.admin-bg : Theme.border;
             border-radius: Theme.radius;
             FocusScope {
                 key-pressed(e) => {
@@ -422,7 +422,7 @@ export component Pane inherits Rectangle {
             height: 20px;
             background: root.info.banner-kind == 2 || root.info.banner-kind == 5 ? Theme.admin-bg-ended
                 : root.info.banner-kind == 3 ? Theme.admin-bg-wait
-                : root.info.banner-kind == 4 ? Theme.remote-bg : Theme.admin-bg;
+                : root.info.banner-kind == 6 ? Theme.accent : root.info.banner-kind == 4 ? Theme.remote-bg : Theme.admin-bg;
             border-radius: Theme.radius;
             Text {
                 x: Theme.pad;

@@ -12,7 +12,7 @@ A Linux flavour of TortoiseGit: a dual-pane file manager (Total Commander / Doub
 - Drives git through the `git` command line (never libgit2), so your git configuration, hooks and
   credential helpers apply.
 - Licensed GPL-3.0-or-later, see [LICENSE](LICENSE).
-- Current version: **1.1.0** (see the [changelog](#whats-new-in-110))
+- Current version: **1.2.0** (see the [changelog](#whats-new-in-120))
 - Tested on: Debian13/KDE, Ubuntu26/GNOME, Fedora45/GNOME, Mint22/Cinnamon
 
 
@@ -60,6 +60,17 @@ Thanks go to Claude Sonnet 5.5 here.
 
 The [user guide](docs/USER_GUIDE.md) walks through every task.
 
+## What's new in 1.2.0
+
+- **Archives open like folders**: Enter on an archive file shows its content in the pane (read only, with a
+  strip that leaves it again). F3 views a file inside; F5 or a drag to the other pane copies items out.
+- **SFTP F3 / F4**: a remote file is downloaded to a private temporary copy; F3 views it, F4 edits it and
+  uploads each save (asked once per edit session).
+- **SFTP password in the keyring**: tick *Save password in the system keyring* for a saved connection. The
+  password is kept by the desktop's keyring through `secret-tool` (package `libsecret-tools`, on Fedora
+  `libsecret`), never in a file. Without it the box is greyed out and says why.
+- **Pack progress**: one bar for the current file and one for the whole job, like Copy.
+
 ## What's new in 1.1.0
 
 - **Revision graph** (Ctrl+Shift+Q in a repository): branches, forks and merges as a compact diagram;
@@ -82,7 +93,7 @@ The [user guide](docs/USER_GUIDE.md) walks through every task.
   Connect...*, saved connections, hosts from `~/.ssh/config`). The system OpenSSH client does the login (keys,
   agent, config, host-key question as a dialog). Copy and move between local and remote or between two servers
   with speed, pause and conflict handling; delete, rename, new folder, properties with permissions and owner.
-  Passwords are never stored.
+  Passwords are never written to a file; they can optionally be kept in the system keyring.
 - **Menus**: a new *Show* menu (hidden files, tabs, refresh); *Mark > Copy selected names (with path) to
   clipboard*; *Files > Compare files by content* for two marked files, in one pane or one in each.
   *Settings > Options* is one window with tabs for integrations (editor, terminal), file operations,
@@ -176,7 +187,7 @@ KDE Plasma and Cinnamon do. Dropping into the Files app works.
   loaded from the host at run time).
 - Verified on the desktops listed under Installation; XFCE and other desktops are untested, and the
   Arch package names in `packaging/README.md` are best-effort.
-- Archives: no passwords, no browsing inside the pane like a folder, no creating RAR; 7z archives that use
+- Archives: no passwords, archives in the pane are read only, no creating RAR; 7z archives that use
   PPMd, BZip2 or AES need 7-Zip installed.
 - Copy, move and delete run one at a time; a second is refused, not queued.
 - The administrator mode needs polkit (`pkexec`); it is installed with the packages as a recommendation.
@@ -204,12 +215,3 @@ Repository settings: identity, remotes, branches, ignore files, config and hooks
 
 ![Repository settings dialog](screenshots/04-git-config.png)
 
-
-## Plans for further releases
-
-With luck and a bit of time I'll get back to add a few missing bits.
-
-Some features I'd look to add:
-
-- SCP/FTP remote server access and resuming interrupted SFTP transfers
-- archives opened inside the pane like folders, and password-protected archives

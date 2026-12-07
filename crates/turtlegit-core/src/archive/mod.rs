@@ -12,6 +12,7 @@
 
 mod external;
 mod native;
+pub mod view;
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -577,6 +578,100 @@ pub fn create_with_level(
     out: &Path,
     cancel: &dyn Fn() -> bool,
     on_entry: &mut dyn FnMut(&str),
+) -> Result<usize> {
+    let mut last = String::new();
+    create_progress(kind, level, sources, out, cancel, &mut |p| {
+        if p.name != last {
+            last.clone_from(&p.name);
+            on_entry(&p.name);
+        }
+    })
+}
+
+/// Where a pack operation stands: the entry being stored and the whole job, in bytes of file
+/// content (folders and links count as zero bytes).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackProgress {
+    /// Name inside the archive of the entry being stored.
+    pub name: String,
+    pub file_done: u64,
+    pub file_size: u64,
+    pub total_done: u64,
+    pub total_size: u64,
+    /// Files and links stored so far / in the whole job.
+    pub files_done: usize,
+    pub files_total: usize,
+}
+
+/// Counts the bytes stored and reports every step to a callback.
+pub(crate) struct Tracker<'a> {
+    cb: &'a mut dyn FnMut(&PackProgress),
+    p: PackProgress,
+}
+
+impl<'a> Tracker<'a> {
+    pub(crate) fn new(
+        items: &[(PathBuf, String, bool)],
+        cb: &'a mut dyn FnMut(&PackProgress),
+    ) -> Self {
+        let mut p = PackProgress::default();
+        for (path, _, is_dir) in items {
+            if *is_dir {
+                continue;
+            }
+            p.files_total += 1;
+            if let Ok(md) = std::fs::symlink_metadata(path) {
+                if md.file_type().is_file() {
+                    p.total_size += md.len();
+                }
+            }
+        }
+        Self { cb, p }
+    }
+
+    /// An entry starts; `size` is the content that will be read for it.
+    pub(crate) fn start(&mut self, name: &str, size: u64) {
+        self.p.name = name.to_string();
+        self.p.file_done = 0;
+        self.p.file_size = size;
+        (self.cb)(&self.p);
+    }
+
+    pub(crate) fn advance(&mut self, n: u64) {
+        self.p.file_done += n;
+        self.p.total_done += n;
+        (self.cb)(&self.p);
+    }
+
+    /// A file or link is stored.
+    pub(crate) fn file_done(&mut self) {
+        self.p.files_done += 1;
+        (self.cb)(&self.p);
+    }
+}
+
+/// A reader that reports what passes through it to a [`Tracker`].
+pub(crate) struct CountRead<'t, 'a, R> {
+    pub(crate) inner: R,
+    pub(crate) tracker: &'t mut Tracker<'a>,
+}
+
+impl<R: std::io::Read> std::io::Read for CountRead<'_, '_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.tracker.advance(n as u64);
+        Ok(n)
+    }
+}
+
+/// [`create_with_level`] with byte-accurate progress for the entry and for the whole job.
+pub fn create_progress(
+    kind: ArchiveKind,
+    level: Level,
+    sources: &[PathBuf],
+    out: &Path,
+    cancel: &dyn Fn() -> bool,
+    on_entry: &mut dyn FnMut(&PackProgress),
 ) -> Result<usize> {
     if !ArchiveKind::CREATABLE.contains(&kind) {
         return Err(ArchiveError::Failed(format!(

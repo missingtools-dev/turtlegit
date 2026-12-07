@@ -10,7 +10,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use turtlegit_core::adminmode::ListSource;
 use turtlegit_core::fsmodel::{FsEntry, FsError, ListOptions};
-use turtlegit_core::sftp::{Session, SessionOptions, Target};
+use turtlegit_core::sftp::{keyring, Session, SessionOptions, SftpError, Target};
 
 use super::admin::{Hist, NavReq};
 use super::*;
@@ -47,7 +47,7 @@ pub(super) struct RemoteJob {
 
 /// Options for new ssh sessions: the askpass helper (passwords, passphrases and the host-key
 /// question reach the user as dialogs) and a private folder for the shared connections.
-pub(super) fn session_options() -> SessionOptions {
+pub(crate) fn session_options() -> SessionOptions {
     let askpass = crate::features::git_askpass::default_options().askpass;
     let control_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
@@ -134,9 +134,23 @@ impl Ui {
         let label = target.display();
         let opts = self.inner.borrow().pane(side).state.options;
         self.status(format!("Connecting to {label}...  (Esc to cancel)"));
+        let remember = self.remembers_password(&target);
         self.spawn_remote_job(0, side, RemoteReq::Connect(side), label, move || {
-            connect_work(&target, path, &opts)
+            connect_work(&target, path, &opts, remember)
         });
+    }
+
+    /// The saved connection for `target` asks to keep its password in the keyring.
+    fn remembers_password(&self, target: &Target) -> bool {
+        let Ok(s) = self.app.settings.lock() else {
+            return false;
+        };
+        s.sftp_connections.iter().any(|c| {
+            c.save_password
+                && c.target().is_some_and(|t| {
+                    t.host == target.host && t.user == target.user && t.port == target.port
+                })
+        })
     }
 
     /// Navigation of a remote tab.
@@ -204,8 +218,9 @@ impl Ui {
         };
         let label = target.display();
         self.status(format!("Reconnecting to {label}...  (Esc to cancel)"));
+        let remember = self.remembers_password(&target);
         self.spawn_remote_job(id, side, RemoteReq::Reconnect, label, move || {
-            connect_work(&target, Some(dir), &opts)
+            connect_work(&target, Some(dir), &opts, remember)
         });
     }
 
@@ -225,16 +240,45 @@ impl Ui {
         had
     }
 
-    /// Click on the strip of a connected tab: the tab becomes a normal tab again, in the
-    /// home folder.
+    /// Click on the strip of a connected tab: the tab is closed and the pane shows the tab it
+    /// was opened from (the one on its left). A server tab that is the only tab of its pane
+    /// becomes a normal tab in the home folder instead.
     pub(super) fn disconnect_remote(&self, side: PaneSide) {
-        let id = {
-            let mut i = self.inner.borrow_mut();
-            let st = &mut i.pane_mut(side).state;
-            st.source = ListSource::Local;
-            st.id
-        };
+        let id = self.inner.borrow().pane(side).state.id;
         self.remote_jobs.borrow_mut().retain(|j| j.state_id != id);
+        let closed = {
+            let mut i = self.inner.borrow_mut();
+            let cur = i.tabs(side).active_index();
+            let want = if cur > 0 { cur - 1 } else { 1 };
+            let back = if i.tabs(side).len() > 1 {
+                i.tabs_mut(side).get_mut(want).and_then(Option::take)
+            } else {
+                None
+            };
+            match back {
+                Some(prev) => {
+                    // dropping the old state ends the ssh session
+                    i.pane_mut(side).state = prev;
+                    let tabs = i.tabs_mut(side);
+                    tabs.close(cur);
+                    tabs.activate(if want < cur { want } else { want - 1 });
+                    true
+                }
+                None => false,
+            }
+        };
+        if closed {
+            self.sync_hub();
+            self.refresh_side(side, false);
+            self.tab_shown(side);
+            self.status("Disconnected");
+            self.focus_table(side);
+            return;
+        }
+        {
+            let mut i = self.inner.borrow_mut();
+            i.pane_mut(side).state.source = ListSource::Local;
+        }
         let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let r = self
             .inner
@@ -347,7 +391,12 @@ impl Ui {
 }
 
 /// Worker: log in, find the start folder and list it.
-fn connect_work(target: &Target, path: Option<PathBuf>, opts: &ListOptions) -> RemoteDone {
+fn connect_work(
+    target: &Target,
+    path: Option<PathBuf>,
+    opts: &ListOptions,
+    remember: bool,
+) -> RemoteDone {
     let fail = |dir: PathBuf, msg: String| RemoteDone {
         session: None,
         dir: dir.clone(),
@@ -356,7 +405,7 @@ fn connect_work(target: &Target, path: Option<PathBuf>, opts: &ListOptions) -> R
             source: std::io::Error::other(msg),
         }),
     };
-    let session = match Session::open(target, &session_options()) {
+    let session = match open_with_keyring(target, remember) {
         Ok(s) => Arc::new(s),
         Err(e) => return fail(PathBuf::from("/"), e.to_string()),
     };
@@ -371,4 +420,32 @@ fn connect_work(target: &Target, path: Option<PathBuf>, opts: &ListOptions) -> R
         dir,
         listing,
     }
+}
+
+/// Log in, answering the password prompt from the system keyring when the connection asks for
+/// that: a saved password is tried once; if the server rejects it the entry is dropped and the
+/// password dialog is shown (once), and what is typed there is saved. No retry loop.
+fn open_with_keyring(target: &Target, remember: bool) -> Result<Session, SftpError> {
+    let mut opts = session_options();
+    if !remember {
+        // nothing is saved: ending the last tab of the server ends the connection as well
+        opts.close_shared_when_last = true;
+        return Session::open(target, &opts);
+    }
+    let account = keyring::Account::of(target);
+    let rejected = |e: &SftpError| e.to_string().contains("Permission denied");
+    if keyring::lookup(&account).is_some() {
+        opts.keyring = Some((account.clone(), "use"));
+        match Session::open(target, &opts) {
+            Err(e) if rejected(&e) => keyring::clear(&account),
+            other => return other,
+        }
+    }
+    opts.keyring = Some((account.clone(), "store"));
+    let r = Session::open(target, &opts);
+    if r.as_ref().is_err_and(rejected) {
+        // the typed password was wrong: do not keep it
+        keyring::clear(&account);
+    }
+    r
 }

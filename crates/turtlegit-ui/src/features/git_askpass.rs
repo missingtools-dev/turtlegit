@@ -31,6 +31,7 @@ use std::sync::OnceLock;
 use slint::ComponentHandle;
 use turtlegit_core::git::credentials::{self, classify_prompt, CredentialOptions, PromptKind};
 use turtlegit_core::git::GitCommand;
+use turtlegit_core::sftp::keyring;
 
 use crate::AskpassDialog;
 
@@ -198,7 +199,27 @@ pub fn early_branch() -> Option<i32> {
     let prompt = askpass_request(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())), &args)?;
     let ssh_kind = std::env::var("SSH_ASKPASS_PROMPT").ok();
     let spec = prompt_spec(&prompt, ssh_kind.as_deref());
+    // SFTP password saved in the system keyring: only the "password:" prompt, never others
+    let account = (classify_prompt(&prompt) == PromptKind::Password)
+        .then(|| keyring::Account::from_env(|k| std::env::var(k).ok()))
+        .flatten();
+    let keyring_mode = std::env::var(keyring::ENV_MODE).ok();
+    if let (Some(a), Some("use")) = (&account, keyring_mode.as_deref()) {
+        if let Some(pw) = keyring::lookup(a) {
+            let mut so = std::io::stdout().lock();
+            let _ = so.write_all(format!("{pw}\n").as_bytes());
+            let _ = so.flush();
+            return Some(0);
+        }
+    }
     let answer = ask(&prompt, &spec).unwrap_or(Answer::Cancelled);
+    if let (Some(a), Answer::Text(t)) = (&account, &answer) {
+        if keyring_mode.is_some() && !t.is_empty() {
+            if let Err(e) = keyring::store(a, t) {
+                eprintln!("TurtleGIT: password not saved: {e}");
+            }
+        }
+    }
     let (out, code) = render_answer(&spec, &answer);
     if answer == Answer::Cancelled {
         // Reaches the command log through git/ssh, see `credentials_cancelled`.
